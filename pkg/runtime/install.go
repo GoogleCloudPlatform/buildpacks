@@ -860,7 +860,7 @@ func isZstdSupportedRuntime(runtimeEnv string) bool {
 		// Node.js
 		"nodejs20", "nodejs22", "nodejs24", "nodejs26",
 		// Python
-		"python310", "python311", "python312", "python313", "python314", "python315",
+		"python310", "python311", "python312", "python313", "python314", "python315", "python316",
 		// Ruby
 		"ruby32", "ruby33", "ruby34", "ruby40", "ruby41",
 		// PHP

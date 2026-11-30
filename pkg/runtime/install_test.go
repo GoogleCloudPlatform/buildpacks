@@ -1331,6 +1331,11 @@ func TestIsZstdSupportedRuntime(t *testing.T) {
 			want:       true,
 		},
 		{
+			name:       "python316 is supported",
+			runtimeEnv: "python316",
+			want:       true,
+		},
+		{
 			name:       "python38 is not supported",
 			runtimeEnv: "python38",
 			want:       false,
