@@ -163,7 +163,7 @@ func TestAcceptancePython(t *testing.T) {
 			Name:                       "uvicorn_3.13_and_above",
 			App:                        "fastapi_uvicorn",
 			MustUse:                    []string{pythonRuntime, pythonWebserver, pythonMissingEntrypoint},
-			VersionInclusionConstraint: ">=3.13.0 < 3.15.0", // TODO(b/559931848): Remove < 3.15.0 constraint once we move away from RC candidate.
+			VersionInclusionConstraint: ">=3.13.0",
 		},
 		{
 			Name:                       "uvicorn_app_py_3.13",
@@ -177,19 +177,19 @@ func TestAcceptancePython(t *testing.T) {
 			App:                        "fastapi_uvicorn_app_py",
 			SkipStacks:                 []string{"google.gae.22", "google.22"},
 			MustUse:                    []string{pythonRuntime, pythonUV, pythonWebserver, pythonMissingEntrypoint},
-			VersionInclusionConstraint: ">=3.14.0 < 3.15.0", // TODO(b/559931848): Remove < 3.15.0 constraint once we move away from RC candidate.
+			VersionInclusionConstraint: ">=3.14.0",
 		},
 		{
 			Name:                       "fastapi_standard_3.13_and_above",
 			App:                        "fastapi_standard",
 			MustUse:                    []string{pythonRuntime, pythonWebserver, pythonMissingEntrypoint},
-			VersionInclusionConstraint: ">=3.13.0 < 3.15.0", // TODO(nishitnagar): Remove < 3.15.0 constraint once we move away from RC candidate.
+			VersionInclusionConstraint: ">=3.13.0",
 		},
 		{
 			Name:                       "fastapi_standard_app_py_3.13_and_above",
 			App:                        "fastapi_standard_app_py",
 			MustUse:                    []string{pythonRuntime, pythonWebserver, pythonMissingEntrypoint},
-			VersionInclusionConstraint: ">=3.13.0 < 3.15.0", // TODO(b/559931848): Remove < 3.15.0 constraint once we move away from RC candidate.
+			VersionInclusionConstraint: ">=3.13.0",
 		},
 		{
 			Name:                       "fastapi_standard_3.13_and_below",
@@ -215,7 +215,7 @@ func TestAcceptancePython(t *testing.T) {
 			Name:                       "gradio_3.13_and_above",
 			App:                        "gradio",
 			MustUse:                    []string{pythonRuntime, pythonMissingEntrypoint},
-			VersionInclusionConstraint: ">=3.13.0 < 3.15.0", // TODO(b/559931848): Remove < 3.15.0 constraint once we move away from RC candidate.
+			VersionInclusionConstraint: ">=3.13.0",
 		},
 		{
 			Name:                       "gradio_app_py_3.13_and_above",
@@ -229,13 +229,13 @@ func TestAcceptancePython(t *testing.T) {
 			App:                        "gradio_app_py",
 			SkipStacks:                 []string{"google.gae.22", "google.22"},
 			MustUse:                    []string{pythonRuntime, pythonMissingEntrypoint},
-			VersionInclusionConstraint: ">=3.14.0 < 3.15.0", // TODO(b/559931848): Remove < 3.15.0 constraint once we move away from RC candidate.
+			VersionInclusionConstraint: ">=3.14.0",
 		},
 		{
 			Name:                       "streamlit_3.13_and_above",
 			App:                        "streamlit",
 			MustUse:                    []string{pythonRuntime, pythonMissingEntrypoint},
-			VersionInclusionConstraint: ">=3.13.0 < 3.15.0", // TODO(b/559931848): Remove < 3.15.0 constraint once we move away from RC candidate.
+			VersionInclusionConstraint: ">=3.13.0",
 			MustMatch:                  "Streamlit",
 		},
 		{
@@ -361,63 +361,63 @@ func TestAcceptancePython(t *testing.T) {
 			App:                        "poetry_uvicorn",
 			MustUse:                    []string{pythonRuntime, pythonPoetry, pythonMissingEntrypoint},
 			Env:                        []string{},
-			VersionInclusionConstraint: ">=3.13.0 < 3.15.0", // TODO(b/559931848): Remove < 3.15.0 constraint once we move away from RC candidate.
+			VersionInclusionConstraint: ">=3.13.0",
 		},
 		{
 			Name:                       "pyproject_uvicorn",
 			App:                        "pyproject_uvicorn",
 			Env:                        []string{},
 			MustUse:                    []string{pythonRuntime, pythonUV, pythonMissingEntrypoint},
-			VersionInclusionConstraint: ">= 3.13.0 < 3.15.0", // TODO(b/559931848): Remove < 3.15.0 constraint once we move away from RC candidate.
+			VersionInclusionConstraint: ">= 3.13.0",
 		},
 		{
 			Name:                       "pyproject_uvicorn_pip",
 			App:                        "pyproject_uvicorn",
 			Env:                        []string{"GOOGLE_PYTHON_PACKAGE_MANAGER=pip"},
 			MustUse:                    []string{pythonRuntime, pythonPIP, pythonMissingEntrypoint},
-			VersionInclusionConstraint: ">= 3.13.0 < 3.15.0", // TODO(nishitnagar): Remove < 3.15.0 constraint once we move away from RC candidate.
+			VersionInclusionConstraint: ">= 3.13.0",
 		},
 		{
 			Name:                       "pyproject_fastapi_standard",
 			App:                        "pyproject_fastapi_standard",
 			Env:                        []string{},
 			MustUse:                    []string{pythonRuntime, pythonUV, pythonMissingEntrypoint},
-			VersionInclusionConstraint: ">= 3.13.0 < 3.15.0", // TODO(b/559931848): Remove < 3.15.0 constraint once we move away from RC candidate.
+			VersionInclusionConstraint: ">= 3.13.0",
 		},
 		{
 			Name:                       "pyproject_fastapi_standard_pip",
 			App:                        "pyproject_fastapi_standard",
 			Env:                        []string{"GOOGLE_PYTHON_PACKAGE_MANAGER=pip"},
 			MustUse:                    []string{pythonRuntime, pythonPIP, pythonMissingEntrypoint},
-			VersionInclusionConstraint: ">= 3.13.0 < 3.15.0", // TODO(b/559931848): Remove < 3.15.0 constraint once we move away from RC candidate.
+			VersionInclusionConstraint: ">= 3.13.0",
 		},
 		{
 			Name:                       "poetry_gradio",
 			App:                        "poetry_gradio",
 			Env:                        []string{},
 			MustUse:                    []string{pythonRuntime, pythonPoetry, pythonMissingEntrypoint},
-			VersionInclusionConstraint: ">=3.13.0 < 3.15.0", // TODO(b/559931848): Remove < 3.15.0 constraint once we move away from RC candidate.
+			VersionInclusionConstraint: ">=3.13.0",
 		},
 		{
 			Name:                       "pyproject_gradio",
 			App:                        "pyproject_gradio",
 			Env:                        []string{},
 			MustUse:                    []string{pythonRuntime, pythonUV, pythonMissingEntrypoint},
-			VersionInclusionConstraint: ">= 3.13.0 < 3.15.0", // TODO(nishitnagar): Remove < 3.15.0 constraint once we move away from RC candidate.
+			VersionInclusionConstraint: ">= 3.13.0",
 		},
 		{
 			Name:                       "pyproject_gradio_pip",
 			App:                        "pyproject_gradio",
 			Env:                        []string{"GOOGLE_PYTHON_PACKAGE_MANAGER=pip"},
 			MustUse:                    []string{pythonRuntime, pythonPIP, pythonMissingEntrypoint},
-			VersionInclusionConstraint: ">= 3.13.0 < 3.15.0", // TODO(b/559931848): Remove < 3.15.0 constraint once we move away from RC candidate.
+			VersionInclusionConstraint: ">= 3.13.0",
 		},
 		{
 			Name:                       "pyproject_streamlit",
 			App:                        "pyproject_streamlit",
 			Env:                        []string{},
 			MustUse:                    []string{pythonRuntime, pythonUV, pythonMissingEntrypoint},
-			VersionInclusionConstraint: ">= 3.13.0 < 3.15.0", // TODO(b/559931848): Remove < 3.15.0 constraint once we move away from RC candidate.
+			VersionInclusionConstraint: ">= 3.13.0",
 			MustMatch:                  "Streamlit",
 		},
 		{
@@ -425,7 +425,7 @@ func TestAcceptancePython(t *testing.T) {
 			App:                        "pyproject_script",
 			Env:                        []string{},
 			MustUse:                    []string{pythonRuntime, pythonUV, pythonMissingEntrypoint},
-			VersionInclusionConstraint: ">= 3.10.0 < 3.15.0", // TODO(b/559931848): Remove < 3.15.0 constraint once we move away from RC candidate.
+			VersionInclusionConstraint: ">= 3.10.0",
 		},
 		{
 			Name:                       "pyproject_script_pip",
@@ -446,7 +446,7 @@ func TestAcceptancePython(t *testing.T) {
 			App:                        "google_adk",
 			Path:                       "/list-apps",
 			MustUse:                    []string{pythonRuntime, pythonMissingEntrypoint},
-			VersionInclusionConstraint: ">= 3.13.0 < 3.15.0", // TODO(b/559931848): Remove < 3.15.0 constraint once we move away from RC candidate.
+			VersionInclusionConstraint: ">= 3.13.0",
 			MustMatch:                  "multi_tool_agent",
 		},
 		{
@@ -454,7 +454,7 @@ func TestAcceptancePython(t *testing.T) {
 			App:                        "pyproject_google_adk",
 			Path:                       "/list-apps",
 			MustUse:                    []string{pythonRuntime, pythonMissingEntrypoint},
-			VersionInclusionConstraint: ">= 3.13.0 < 3.15.0", // TODO(b/559931848): Remove < 3.15.0 constraint once we move away from RC candidate.
+			VersionInclusionConstraint: ">= 3.13.0",
 			MustMatch:                  "multi_tool_agent",
 		},
 		{
@@ -478,7 +478,7 @@ func TestAcceptancePython(t *testing.T) {
 			DevSyncUpdateSubdir:        "update",
 			MustMatch:                  "INITIAL",
 			DevSyncExpectedResponse:    "UPDATED: fastapi",
-			VersionInclusionConstraint: ">=3.14.0 < 3.15.0", // TODO(b/559931848): Remove < 3.15.0 constraint once we move away from RC candidate.
+			VersionInclusionConstraint: ">=3.14.0",
 			SkipStacks:                 []string{"google.gae.18", "google.18", "google.gae.22", "google.min.22", "google.22"},
 		},
 	}
