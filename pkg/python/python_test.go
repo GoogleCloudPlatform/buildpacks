@@ -44,12 +44,12 @@ func TestRuntimeVersion(t *testing.T) {
 	}{
 		{
 			name: "default_to_latest_for_default_stack_ubuntu2404_is_default_for_unit_tests",
-			want: "3.14.*",
+			want: "3.15.*",
 		},
 		{
 			name:    "default_to_latest_for_stack_ubuntu2404",
 			stackID: "google.24.full",
-			want:    "3.14.*",
+			want:    "3.15.*",
 		},
 		{
 			name:    "default_to_latest_for_stack_ubuntu1804",

@@ -69,7 +69,7 @@ func TestDetect(t *testing.T) {
 // testDetectAutodetectPlan runs subtests of TestDetect, which buildpacktest requires for detect
 // tests, for the build plan that records the runtime for automatic runtime detection.
 func testDetectAutodetectPlan(t *testing.T) {
-	const versions = `X_GOOGLE_RUNTIME_VERSIONS={"nodejs24":"24.22.1","python314":"3.14.10"}`
+	const versions = `X_GOOGLE_RUNTIME_VERSIONS={"nodejs24":"24.22.1","python314":"3.14.10","python315":"3.15.2"}`
 	testCases := []struct {
 		name  string
 		files map[string]string
@@ -86,7 +86,7 @@ func testDetectAutodetectPlan(t *testing.T) {
 			name:  "autodetect_unpinned",
 			files: map[string]string{"main.py": ""},
 			env:   []string{versions},
-			want:  autodetectPlans("python314", "3.14.10"),
+			want:  autodetectPlans("python315", "3.15.2"),
 		},
 		{
 			name:  "autodetect_google_python_version_env",
@@ -98,7 +98,7 @@ func testDetectAutodetectPlan(t *testing.T) {
 			name:  "autodetect_google_runtime_override",
 			files: map[string]string{"main.py": ""},
 			env:   []string{versions, "GOOGLE_RUNTIME=python"},
-			want:  autodetectPlans("python314", "3.14.10"),
+			want:  autodetectPlans("python315", "3.15.2"),
 		},
 		{
 			name:  "autodetect_version_not_eligible",
