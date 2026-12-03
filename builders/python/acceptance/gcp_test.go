@@ -517,7 +517,7 @@ func TestAcceptancePython(t *testing.T) {
 			App:                        "poetry_gradio",
 			Env:                        []string{},
 			MustUse:                    []string{pythonRuntime, pythonPoetry, pythonMissingEntrypoint},
-			VersionInclusionConstraint: ">= 3.13.0 < 3.15.0", // TODO(b/559931848): poetry_gradio locks pydantic-core 2.41.4, which has no cp315 wheel.
+			VersionInclusionConstraint: ">= 3.13.0",
 		},
 		{
 			Name:                       "pyproject_gradio",
