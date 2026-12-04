@@ -700,6 +700,50 @@ func TestPrune_DotInIncludeKeepsAllFiles(t *testing.T) {
 	}
 }
 
+func TestPrune_KeepsDependencyLogFiles(t *testing.T) {
+	logs := map[string]string{
+		"dependency_log.textproto":   "runtime: \"nodejs24\"\n",
+		"dependency_log.binaryproto": "\n\bnodejs24",
+	}
+	var logBytes int64
+	for _, content := range logs {
+		logBytes += int64(len(content))
+	}
+
+	for _, mode := range []string{PruneModeTrue, PruneModeReportOnly} {
+		t.Run(mode, func(t *testing.T) {
+			baseWS, baseSchema := setupPruneWorkspace(t)
+			want, err := Prune(baseWS, baseSchema, mode)
+			if err != nil {
+				t.Fatalf("Prune(%s) without dependency logs unexpected error: %v", mode, err)
+			}
+			// The dependency logs count as kept and change nothing else.
+			want.KeptFiles += len(logs)
+			want.KeptBytes += logBytes
+
+			ws, schema := setupPruneWorkspace(t)
+			writeTestFiles(t, ws, logs)
+			got, err := Prune(ws, schema, mode)
+			if err != nil {
+				t.Fatalf("Prune(%s) unexpected error: %v", mode, err)
+			}
+			if diff := cmp.Diff(want, got); diff != "" {
+				t.Errorf("Prune(%s) stats diff (-want +got):\n%s", mode, diff)
+			}
+			for rel, wantContent := range logs {
+				gotContent, err := os.ReadFile(filepath.Join(ws, rel))
+				if err != nil {
+					t.Errorf("os.ReadFile(%q) after Prune(%s) failed: %v, want file to exist", rel, mode, err)
+					continue
+				}
+				if string(gotContent) != wantContent {
+					t.Errorf("os.ReadFile(%q) after Prune(%s) = %q, want %q", rel, mode, gotContent, wantContent)
+				}
+			}
+		})
+	}
+}
+
 func TestCheckBootPackageJSON(t *testing.T) {
 	schema := &BundleSchema{
 		Metadata: Metadata{

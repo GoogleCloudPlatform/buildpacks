@@ -25,6 +25,16 @@ import (
 	"strings"
 )
 
+// dependencyLogFiles are the workspace-root files that
+// google.nodejs.dependencyextract writes next to package-lock.json (see
+// dependencylog.ExportLogs in pkg/dependencylog/log.go). The Cloud Run build
+// publishes dependency_log.textproto from the workspace after the buildpacks
+// finish, so pruning must keep them.
+var dependencyLogFiles = []string{
+	"dependency_log.textproto",
+	"dependency_log.binaryproto",
+}
+
 // KeepSet represents the symlink-closed set of workspace-relative paths to keep
 // during pruning.
 type KeepSet struct {
@@ -71,7 +81,9 @@ func (ks *KeepSet) IsAncestor(rel string) bool {
 }
 
 // ComputeKeepSet computes the two-pass symlink-closed keep-set for the given
-// workspace and include list. It returns ErrEmptyInclude when include is empty.
+// workspace and include list. Besides the include list, the keep-set always
+// holds the .cloudrun directory and the dependency log files. It returns
+// ErrEmptyInclude when include is empty.
 func ComputeKeepSet(workspaceRoot string, include []string) (*KeepSet, error) {
 	realRoot, err := resolveRealWorkspaceRoot(workspaceRoot)
 	if err != nil {
@@ -130,6 +142,9 @@ func ComputeKeepSet(workspaceRoot string, include []string) (*KeepSet, error) {
 		}
 	}
 	enqueueSubtree(CloudRunDirName)
+	for _, f := range dependencyLogFiles {
+		enqueueSubtree(f)
+	}
 
 	visitedWalkDirs := make(map[string]bool)
 

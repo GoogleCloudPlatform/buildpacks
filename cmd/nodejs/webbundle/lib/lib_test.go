@@ -172,6 +172,8 @@ func TestBuild(t *testing.T) {
 			name: "prune_true_copies_assets_prunes_workspace_and_sets_standalone_command",
 			files: map[string]string{
 				"package.json":                                      `{"scripts":{"start":"next start"}}`,
+				"dependency_log.textproto":                          `runtime: "nodejs24"`,
+				"dependency_log.binaryproto":                        "\n\bnodejs24",
 				"src/app/page.tsx":                                  "export default function Page() {}",
 				"public/logo.png":                                   "logo",
 				".cloudrun/bundle.yaml":                             validBundleYAML,
@@ -196,6 +198,8 @@ func TestBuild(t *testing.T) {
 			wantExist: []string{
 				".cloudrun/bundle.yaml",
 				".cloudrun/serve.js",
+				"dependency_log.textproto",
+				"dependency_log.binaryproto",
 				".next/standalone/package.json",
 				".next/standalone/server.js",
 				".next/standalone/node_modules/next/package.json",
