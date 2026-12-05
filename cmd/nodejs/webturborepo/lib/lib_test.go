@@ -68,6 +68,52 @@ func TestDetect(t *testing.T) {
 			want: 100,
 		},
 		{
+			name: "google_buildable_dot_opts_out",
+			files: map[string]string{
+				"turbo.json": "",
+			},
+			envs: []string{
+				"GOOGLE_WEB_FRAMEWORKS=true", "X_GOOGLE_RELEASE_TRACK=ALPHA",
+				"GOOGLE_BUILDABLE=.",
+			},
+			want: 100,
+		},
+		{
+			name: "google_buildable_dot_slash_opts_out",
+			files: map[string]string{
+				"turbo.json": "",
+			},
+			envs: []string{
+				"GOOGLE_WEB_FRAMEWORKS=true", "X_GOOGLE_RELEASE_TRACK=ALPHA",
+				"GOOGLE_BUILDABLE=./",
+			},
+			want: 100,
+		},
+		{
+			name: "google_buildable_with_trailing_slash_opts_in",
+			files: map[string]string{
+				"turbo.json":            "",
+				"apps/web/package.json": `{"name":"web"}`,
+			},
+			envs: []string{
+				"GOOGLE_WEB_FRAMEWORKS=true", "X_GOOGLE_RELEASE_TRACK=ALPHA",
+				"GOOGLE_BUILDABLE=apps/web/",
+			},
+			want: 0,
+		},
+		{
+			// BuildFn warns about the invalid GOOGLE_BUILDABLE.
+			name: "google_buildable_outside_root_opts_in",
+			files: map[string]string{
+				"turbo.json": "",
+			},
+			envs: []string{
+				"GOOGLE_WEB_FRAMEWORKS=true", "X_GOOGLE_RELEASE_TRACK=ALPHA",
+				"GOOGLE_BUILDABLE=../x",
+			},
+			want: 0,
+		},
+		{
 			name: "nx_json_present_defers_to_webnx",
 			files: map[string]string{
 				"turbo.json": "",
@@ -188,9 +234,47 @@ func TestBuild(t *testing.T) {
 				"GOOGLE_BUILDABLE=apps/my-app",
 			},
 			files: map[string]string{
-				"turbo.json": `{"tasks":{"build":{}}}`,
+				"turbo.json":            `{"tasks":{"build":{}}}`,
+				"apps/my-app/README.md": "",
 			},
 			wantWarningContains: "missing a 'name' field; building from root without --filter",
+		},
+		{
+			name: "missing_app_dir_warns_without_failing",
+			envs: []string{
+				"GOOGLE_WEB_FRAMEWORKS=true", "X_GOOGLE_RELEASE_TRACK=ALPHA",
+				"GOOGLE_WEB_ADAPTER_ACTIVE=true",
+				"GOOGLE_BUILDABLE=apps/my-app",
+			},
+			files: map[string]string{
+				"turbo.json": `{"tasks":{"build":{}}}`,
+			},
+			wantWarningContains: `resolving GOOGLE_BUILDABLE="apps/my-app"`,
+		},
+		{
+			name: "google_buildable_outside_root_warns_without_failing",
+			envs: []string{
+				"GOOGLE_WEB_FRAMEWORKS=true", "X_GOOGLE_RELEASE_TRACK=ALPHA",
+				"GOOGLE_WEB_ADAPTER_ACTIVE=true",
+				"GOOGLE_BUILDABLE=../x",
+			},
+			files: map[string]string{
+				"turbo.json":   `{"tasks":{"build":{}}}`,
+				"package.json": `{"name":"root"}`,
+			},
+			wantWarningContains: `GOOGLE_BUILDABLE="../x" is not a relative path inside the application root; building from root without --filter`,
+		},
+		{
+			name: "google_buildable_naming_root_is_noop",
+			envs: []string{
+				"GOOGLE_WEB_FRAMEWORKS=true", "X_GOOGLE_RELEASE_TRACK=ALPHA",
+				"GOOGLE_WEB_ADAPTER_ACTIVE=true",
+				"GOOGLE_BUILDABLE=./",
+			},
+			files: map[string]string{
+				"turbo.json":   `{"tasks":{"build":{}}}`,
+				"package.json": `{"name":"root"}`,
+			},
 		},
 		{
 			name: "old_turbo_version_below_1_10_12_warns_and_stands_down",

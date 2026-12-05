@@ -84,6 +84,42 @@ func WebAdapterActive() bool {
 	return strings.EqualFold(v, "true") || v == "1"
 }
 
+// BuildableSubdir returns the absolute path of the application directory that
+// GOOGLE_BUILDABLE names inside rootDir. The boolean result is false when
+// GOOGLE_BUILDABLE is unset or resolves to rootDir itself (for example "." or
+// "./"), which means that the build does not target a subdirectory.
+//
+// BuildableSubdir returns an error when GOOGLE_BUILDABLE is an absolute path,
+// leaves rootDir through "..", cannot be resolved (for example because the
+// directory does not exist), or resolves through a symbolic link to a location
+// outside rootDir.
+func BuildableSubdir(rootDir string) (string, bool, error) {
+	buildable := strings.TrimSpace(os.Getenv(env.Buildable))
+	if buildable == "" {
+		return "", false, nil
+	}
+	if !filepath.IsLocal(buildable) {
+		return "", false, fmt.Errorf("%s=%q is not a relative path inside the application root", env.Buildable, buildable)
+	}
+	realRoot, err := filepath.EvalSymlinks(rootDir)
+	if err != nil {
+		return "", false, fmt.Errorf("resolving application root %q: %w", rootDir, err)
+	}
+	dir := filepath.Join(rootDir, buildable)
+	realDir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return "", false, fmt.Errorf("resolving %s=%q: %w", env.Buildable, buildable, err)
+	}
+	rel, err := filepath.Rel(realRoot, realDir)
+	if err != nil || !filepath.IsLocal(rel) {
+		return "", false, fmt.Errorf("%s=%q resolves to %q, which is outside the application root", env.Buildable, buildable, realDir)
+	}
+	if rel == "." {
+		return "", false, nil
+	}
+	return dir, true, nil
+}
+
 // DecodeYAML unmarshals YAML data into out. It exists because the repository's
 // open-source export supports only gopkg.in/yaml.v2 (go.mod pins it, and
 // copy.bara.sky maps only third_party/golang/yaml), and pkg/nodejs is already

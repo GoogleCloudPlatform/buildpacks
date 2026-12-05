@@ -24,7 +24,6 @@ import (
 
 	"github.com/GoogleCloudPlatform/buildpacks/pkg/buildermetadata"
 	"github.com/GoogleCloudPlatform/buildpacks/pkg/env"
-	"github.com/GoogleCloudPlatform/buildpacks/pkg/firebase/util"
 	"github.com/GoogleCloudPlatform/buildpacks/pkg/gcpbuildpack"
 	"github.com/GoogleCloudPlatform/buildpacks/pkg/nodejs"
 	"github.com/buildpacks/libcnb/v2"
@@ -52,8 +51,11 @@ func DetectFn(ctx *gcpbuildpack.Context) (gcpbuildpack.DetectResult, error) {
 	if !nodejs.WebFrameworksEnabled() {
 		return gcpbuildpack.OptOut(nodejs.WebFrameworksDisabledReason), nil
 	}
-	if strings.TrimSpace(os.Getenv(env.Buildable)) == "" {
-		return gcpbuildpack.OptOutEnvNotSet(env.Buildable), nil
+	// A build whose GOOGLE_BUILDABLE is unset or names the application root has
+	// no monorepo target. An invalid GOOGLE_BUILDABLE still opts in so that
+	// BuildFn can warn about it.
+	if _, ok, err := nodejs.BuildableSubdir(ctx.ApplicationRoot()); err == nil && !ok { // if NO error
+		return gcpbuildpack.OptOut(env.Buildable + " is not set or names the application root"), nil
 	}
 	nxJSONExists, err := ctx.FileExists(ctx.ApplicationRoot(), "nx.json")
 	if err != nil {
@@ -75,7 +77,14 @@ func runBuild(ctx *gcpbuildpack.Context) (*libcnb.Layer, error) {
 	if !nodejs.WebAdapterActive() {
 		return nil, nil
 	}
-	appDir := util.ApplicationDirectory(ctx)
+	appDir, ok, err := nodejs.BuildableSubdir(ctx.ApplicationRoot())
+	if err != nil {
+		ctx.Warnf("[webnx] %v; building from root.", err)
+		return nil, nil
+	}
+	if !ok {
+		return nil, nil
+	}
 
 	projectJSON, err := nodejs.ReadNxProjectJSONIfExists(appDir)
 	if err != nil {

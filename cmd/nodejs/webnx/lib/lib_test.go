@@ -55,6 +55,31 @@ func TestDetect(t *testing.T) {
 			want:  100,
 		},
 		{
+			name:  "google_buildable_dot_opts_out",
+			files: map[string]string{"nx.json": "{}"},
+			envs:  []string{"GOOGLE_WEB_FRAMEWORKS=true", "X_GOOGLE_RELEASE_TRACK=ALPHA", "GOOGLE_BUILDABLE=."},
+			want:  100,
+		},
+		{
+			name:  "google_buildable_dot_slash_opts_out",
+			files: map[string]string{"nx.json": "{}"},
+			envs:  []string{"GOOGLE_WEB_FRAMEWORKS=true", "X_GOOGLE_RELEASE_TRACK=ALPHA", "GOOGLE_BUILDABLE=./"},
+			want:  100,
+		},
+		{
+			name:  "google_buildable_with_trailing_slash_opts_in",
+			files: map[string]string{"nx.json": "{}", "apps/web/project.json": `{"name":"web"}`},
+			envs:  []string{"GOOGLE_WEB_FRAMEWORKS=true", "X_GOOGLE_RELEASE_TRACK=ALPHA", "GOOGLE_BUILDABLE=apps/web/"},
+			want:  0,
+		},
+		{
+			// BuildFn warns about the invalid GOOGLE_BUILDABLE.
+			name:  "google_buildable_outside_root_opts_in",
+			files: map[string]string{"nx.json": "{}"},
+			envs:  []string{"GOOGLE_WEB_FRAMEWORKS=true", "X_GOOGLE_RELEASE_TRACK=ALPHA", "GOOGLE_BUILDABLE=../x"},
+			want:  0,
+		},
+		{
 			name:  "with_nx_json_opts_in",
 			files: map[string]string{"nx.json": "{}"},
 			envs:  alphaEnvs,
@@ -123,6 +148,18 @@ func TestBuild(t *testing.T) {
 				"apps/web/package.json": `{}`,
 			},
 			wantWarningContains: "Could not determine Nx project name",
+		},
+		{
+			name: "google_buildable_outside_root_warns_and_stands_down",
+			envs: []string{
+				"GOOGLE_WEB_FRAMEWORKS=true", "X_GOOGLE_RELEASE_TRACK=ALPHA",
+				"GOOGLE_WEB_ADAPTER_ACTIVE=true", "GOOGLE_BUILDABLE=../x",
+			},
+			files: map[string]string{
+				"nx.json":      `{}`,
+				"project.json": `{"name":"root"}`,
+			},
+			wantWarningContains: `GOOGLE_BUILDABLE="../x" is not a relative path inside the application root; building from root`,
 		},
 		{
 			name: "old_nx_version_below_15_7_0_warns_and_stands_down",
@@ -204,6 +241,27 @@ func TestBuildLayerEnvironmentVars(t *testing.T) {
 				"apps/MyWeb/package.json": `{}`,
 			},
 			wantProject: "myweb",
+		},
+		{
+			// Without the root check, the project name would be the basename of the
+			// application root.
+			name:      "google_buildable_naming_root_returns_nil_layer",
+			buildable: ".",
+			files: map[string]string{
+				"nx.json":      `{}`,
+				"project.json": `{"targets":{"build":{}}}`,
+				"package.json": `{}`,
+			},
+			wantNilLayer: true,
+		},
+		{
+			name:      "google_buildable_outside_root_returns_nil_layer",
+			buildable: "../x",
+			files: map[string]string{
+				"nx.json":      `{}`,
+				"project.json": `{"name":"root"}`,
+			},
+			wantNilLayer: true,
 		},
 		{
 			name:            "adapter_inactive_returns_nil_layer",

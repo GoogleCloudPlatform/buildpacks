@@ -219,6 +219,117 @@ func TestWebAdapterActive(t *testing.T) {
 	}
 }
 
+func TestBuildableSubdir(t *testing.T) {
+	rootDir := t.TempDir()
+	outsideDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(rootDir, "apps/web"), 0755); err != nil {
+		t.Fatalf("os.MkdirAll(apps/web) failed: %v", err)
+	}
+	symlinks := map[string]string{
+		"apps/link":  "web",
+		"root_link":  ".",
+		"escape_dir": outsideDir,
+	}
+	for link, target := range symlinks {
+		if err := os.Symlink(target, filepath.Join(rootDir, link)); err != nil {
+			t.Fatalf("os.Symlink(%q, %q) failed: %v", target, link, err)
+		}
+	}
+
+	testCases := []struct {
+		name      string
+		buildable string
+		// wantDir is relative to rootDir.
+		wantDir string
+		wantOK  bool
+		wantErr bool
+	}{
+		{
+			name:      "unset",
+			buildable: "",
+		},
+		{
+			name:      "dot",
+			buildable: ".",
+		},
+		{
+			name:      "dot_slash",
+			buildable: "./",
+		},
+		{
+			name:      "symlink_to_root",
+			buildable: "root_link",
+		},
+		{
+			name:      "subdir",
+			buildable: "apps/web",
+			wantDir:   "apps/web",
+			wantOK:    true,
+		},
+		{
+			name:      "subdir_with_trailing_slash",
+			buildable: "apps/web/",
+			wantDir:   "apps/web",
+			wantOK:    true,
+		},
+		{
+			name:      "subdir_with_inner_dot_dot",
+			buildable: "apps/../apps/web",
+			wantDir:   "apps/web",
+			wantOK:    true,
+		},
+		{
+			name:      "symlink_inside_root",
+			buildable: "apps/link",
+			wantDir:   "apps/link",
+			wantOK:    true,
+		},
+		{
+			name:      "parent_dir",
+			buildable: "../x",
+			wantErr:   true,
+		},
+		{
+			name:      "dot_dot_leaving_root",
+			buildable: "apps/../../x",
+			wantErr:   true,
+		},
+		{
+			name:      "absolute_path",
+			buildable: filepath.Join(rootDir, "apps/web"),
+			wantErr:   true,
+		},
+		{
+			name:      "symlink_escaping_root",
+			buildable: "escape_dir",
+			wantErr:   true,
+		},
+		{
+			name:      "missing_dir",
+			buildable: "apps/missing",
+			wantErr:   true,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(env.Buildable, tc.buildable)
+			wantDir := ""
+			if tc.wantOK {
+				wantDir = filepath.Join(rootDir, tc.wantDir)
+			}
+
+			gotDir, gotOK, err := BuildableSubdir(rootDir)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("%s: BuildableSubdir(%q) with %s=%q error = %v, wantErr %v", tc.name, rootDir, env.Buildable, tc.buildable, err, tc.wantErr)
+			}
+			if gotDir != wantDir || gotOK != tc.wantOK {
+				t.Errorf("%s: BuildableSubdir(%q) with %s=%q = (%q, %t), want (%q, %t)", tc.name, rootDir, env.Buildable, tc.buildable, gotDir, gotOK, wantDir, tc.wantOK)
+			}
+		})
+	}
+}
+
 func TestDecodeYAML(t *testing.T) {
 	var got struct {
 		Version string `yaml:"version"`
