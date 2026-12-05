@@ -100,6 +100,10 @@ func runBuild(ctx *gcpbuildpack.Context) (*libcnb.Layer, error) {
 		ctx.Warnf("[webnx] Could not determine Nx project name in %s (checked project.json and package.json); building from root.", appDir)
 		return nil, nil
 	}
+	if !nodejs.ValidMonorepoTargetName(projectName) {
+		ctx.Warnf("[webnx] Nx project name %q in %s cannot be passed to nx as a command-line argument; building from root.", projectName, appDir)
+		return nil, nil
+	}
 
 	nxVersion, hasVersion := resolveNxVersion(ctx, appDir)
 	if hasVersion {

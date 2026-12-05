@@ -96,6 +96,10 @@ func runBuild(ctx *gcpbuildpack.Context) (*libcnb.Layer, error) {
 		return nil, nil
 	}
 	appName := strings.TrimSpace(appPackageJSON.Name)
+	if !nodejs.ValidMonorepoTargetName(appName) {
+		ctx.Warnf("[webturborepo] package.json name %q at %s cannot be passed to turbo as a --filter argument; building from root without --filter.", appName, appDir)
+		return nil, nil
+	}
 
 	turboVersion, hasVersion := resolveTurboVersion(ctx, appDir)
 	if hasVersion {

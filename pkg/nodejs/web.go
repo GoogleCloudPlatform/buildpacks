@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/GoogleCloudPlatform/buildpacks/pkg/env"
@@ -52,6 +53,22 @@ const (
 	// buildpacks report when WebFrameworksEnabled returns false.
 	WebFrameworksDisabledReason = "GOOGLE_WEB_FRAMEWORKS is not enabled, the build is not on the ALPHA release track, the target platform is not GCP, or the build uses dev mode or dev sync"
 )
+
+// monorepoTargetNameRegex matches the package and project names that are safe
+// in MONOREPO_BUILD_ARGS: ASCII letters, digits, and "@._~/-", starting with a
+// letter, a digit, or "@". This covers npm package names, with or without a
+// scope, and Nx project names.
+var monorepoTargetNameRegex = regexp.MustCompile(`^[A-Za-z0-9@][A-Za-z0-9@._~/-]*$`)
+
+// ValidMonorepoTargetName reports whether name is safe to use as
+// MONOREPO_PROJECT and inside MONOREPO_BUILD_ARGS. MONOREPO_BUILD_ARGS is split
+// on commas and its elements become arguments of the turbo or nx build
+// command, which is itself split on spaces. A name that holds whitespace or a
+// comma would therefore add arguments, a leading "-" would read as a flag, and
+// a ":" would change the target of "nx run <project>:build".
+func ValidMonorepoTargetName(name string) bool {
+	return monorepoTargetNameRegex.MatchString(name)
+}
 
 // WebFrameworksEnabled reports whether GOOGLE_WEB_FRAMEWORKS is enabled
 // (true/1, case-insensitive), the build is on the ALPHA release track

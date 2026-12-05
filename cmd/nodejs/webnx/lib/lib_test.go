@@ -150,6 +150,15 @@ func TestBuild(t *testing.T) {
 			wantWarningContains: "Could not determine Nx project name",
 		},
 		{
+			name: "project_name_with_colon_warns_and_stands_down",
+			envs: activeEnvs,
+			files: map[string]string{
+				"nx.json":               `{}`,
+				"apps/web/project.json": `{"name":"web:deploy"}`,
+			},
+			wantWarningContains: `Nx project name "web:deploy"`,
+		},
+		{
 			name: "google_buildable_outside_root_warns_and_stands_down",
 			envs: []string{
 				"GOOGLE_WEB_FRAMEWORKS=true", "X_GOOGLE_RELEASE_TRACK=ALPHA",
@@ -260,6 +269,22 @@ func TestBuildLayerEnvironmentVars(t *testing.T) {
 			files: map[string]string{
 				"nx.json":      `{}`,
 				"project.json": `{"name":"root"}`,
+			},
+			wantNilLayer: true,
+		},
+		{
+			name: "project_name_with_space_returns_nil_layer",
+			files: map[string]string{
+				"nx.json":               `{}`,
+				"apps/web/project.json": `{"name":"web --skip-nx-cache"}`,
+			},
+			wantNilLayer: true,
+		},
+		{
+			name: "package_json_name_with_comma_returns_nil_layer",
+			files: map[string]string{
+				"nx.json":               `{}`,
+				"apps/web/package.json": `{"name":"web,--verbose"}`,
 			},
 			wantNilLayer: true,
 		},

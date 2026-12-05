@@ -227,6 +227,32 @@ func TestBuild(t *testing.T) {
 			wantWarningContains: "missing a 'name' field; building from root without --filter",
 		},
 		{
+			name: "package_json_name_with_comma_warns_without_failing",
+			envs: []string{
+				"GOOGLE_WEB_FRAMEWORKS=true", "X_GOOGLE_RELEASE_TRACK=ALPHA",
+				"GOOGLE_WEB_ADAPTER_ACTIVE=true",
+				"GOOGLE_BUILDABLE=apps/my-app",
+			},
+			files: map[string]string{
+				"turbo.json":               `{"tasks":{"build":{}}}`,
+				"apps/my-app/package.json": `{"name":"my-app,--force"}`,
+			},
+			wantWarningContains: `package.json name "my-app,--force"`,
+		},
+		{
+			name: "package_json_name_with_leading_dash_warns_without_failing",
+			envs: []string{
+				"GOOGLE_WEB_FRAMEWORKS=true", "X_GOOGLE_RELEASE_TRACK=ALPHA",
+				"GOOGLE_WEB_ADAPTER_ACTIVE=true",
+				"GOOGLE_BUILDABLE=apps/my-app",
+			},
+			files: map[string]string{
+				"turbo.json":               `{"tasks":{"build":{}}}`,
+				"apps/my-app/package.json": `{"name":"--my-app"}`,
+			},
+			wantWarningContains: `package.json name "--my-app"`,
+		},
+		{
 			name: "missing_app_package_json_warns_without_failing",
 			envs: []string{
 				"GOOGLE_WEB_FRAMEWORKS=true", "X_GOOGLE_RELEASE_TRACK=ALPHA",

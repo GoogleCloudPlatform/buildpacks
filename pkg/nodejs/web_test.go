@@ -219,6 +219,39 @@ func TestWebAdapterActive(t *testing.T) {
 	}
 }
 
+func TestValidMonorepoTargetName(t *testing.T) {
+	testCases := []struct {
+		name       string
+		targetName string
+		want       bool
+	}{
+		{name: "simple", targetName: "web", want: true},
+		{name: "with_dash_dot_underscore", targetName: "my-app_v2.next", want: true},
+		{name: "uppercase_and_digits", targetName: "Web2", want: true},
+		{name: "scoped_npm_package", targetName: "@acme/web-app", want: true},
+		{name: "nx_project_with_path", targetName: "apps/web", want: true},
+		{name: "empty", targetName: "", want: false},
+		{name: "leading_dash", targetName: "-web", want: false},
+		{name: "flag", targetName: "--help", want: false},
+		{name: "leading_dot", targetName: "./apps/web", want: false},
+		{name: "space", targetName: "web --force", want: false},
+		{name: "tab", targetName: "web\t--force", want: false},
+		{name: "newline", targetName: "web\n", want: false},
+		{name: "comma", targetName: "web,--force", want: false},
+		{name: "colon", targetName: "web:deploy", want: false},
+		{name: "shell_metacharacter", targetName: "web;id", want: false},
+		{name: "non_ascii", targetName: "w\u00e9b", want: false},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ValidMonorepoTargetName(tc.targetName); got != tc.want {
+				t.Errorf("%s: ValidMonorepoTargetName(%q) = %t, want %t", tc.name, tc.targetName, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestBuildableSubdir(t *testing.T) {
 	rootDir := t.TempDir()
 	outsideDir := t.TempDir()
