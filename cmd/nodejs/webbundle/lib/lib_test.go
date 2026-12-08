@@ -15,8 +15,11 @@
 package lib
 
 import (
+	"bytes"
+	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	bpt "github.com/GoogleCloudPlatform/buildpacks/internal/buildpacktest"
@@ -85,6 +88,61 @@ func TestDetect(t *testing.T) {
 				"GOOGLE_BUILDABLE=apps/web",
 			},
 			want: 0,
+		},
+		{
+			name: "opts_in_when_GOOGLE_BUILDABLE_is_dot",
+			files: map[string]string{
+				"next.config.mjs": "export default {};",
+			},
+			envs: []string{
+				"GOOGLE_WEB_FRAMEWORKS=true", "X_GOOGLE_RELEASE_TRACK=ALPHA",
+				"GOOGLE_BUILDABLE=.",
+			},
+			want: 0,
+		},
+		{
+			name: "opts_in_when_GOOGLE_BUILDABLE_is_dot_slash",
+			files: map[string]string{
+				"package.json": `{"dependencies":{"next":"16.4.3"}}`,
+			},
+			envs: []string{
+				"GOOGLE_WEB_FRAMEWORKS=true", "X_GOOGLE_RELEASE_TRACK=ALPHA",
+				"GOOGLE_BUILDABLE=./",
+			},
+			want: 0,
+		},
+		{
+			name: "opts_out_when_GOOGLE_BUILDABLE_escapes_root",
+			files: map[string]string{
+				"package.json": `{"dependencies":{"next":"16.4.3"}}`,
+			},
+			envs: []string{
+				"GOOGLE_WEB_FRAMEWORKS=true", "X_GOOGLE_RELEASE_TRACK=ALPHA",
+				"GOOGLE_BUILDABLE=../outside",
+			},
+			want: 100,
+		},
+		{
+			name: "opts_out_when_GOOGLE_BUILDABLE_is_absolute",
+			files: map[string]string{
+				"package.json": `{"dependencies":{"next":"16.4.3"}}`,
+			},
+			envs: []string{
+				"GOOGLE_WEB_FRAMEWORKS=true", "X_GOOGLE_RELEASE_TRACK=ALPHA",
+				"GOOGLE_BUILDABLE=/etc",
+			},
+			want: 100,
+		},
+		{
+			name: "opts_out_when_GOOGLE_BUILDABLE_missing_dir",
+			files: map[string]string{
+				"package.json": `{"dependencies":{"next":"16.4.3"}}`,
+			},
+			envs: []string{
+				"GOOGLE_WEB_FRAMEWORKS=true", "X_GOOGLE_RELEASE_TRACK=ALPHA",
+				"GOOGLE_BUILDABLE=apps/missing",
+			},
+			want: 100,
 		},
 	}
 
@@ -752,6 +810,155 @@ outputFiles:
 	}
 }
 
+func TestBuildableContainment(t *testing.T) {
+	outsideDir := setupContainmentOutsideDir(t)
+
+	testCases := []struct {
+		name          string
+		buildable     string
+		wantPass      bool
+		wantPruned    bool
+		wantStandDown bool
+		wantCmd       []string
+	}{
+		{
+			name:       "dot_builds_root_normally",
+			buildable:  ".",
+			wantPass:   true,
+			wantPruned: true,
+			wantCmd:    []string{"node", ".cloudrun/serve.js"},
+		},
+		{
+			name:       "dot_slash_builds_root_normally",
+			buildable:  "./",
+			wantPass:   true,
+			wantPruned: true,
+			wantCmd:    []string{"node", ".cloudrun/serve.js"},
+		},
+		{
+			name:       "root_symlink_builds_root_normally",
+			buildable:  "root_link",
+			wantPass:   true,
+			wantPruned: true,
+			wantCmd:    []string{"node", ".cloudrun/serve.js"},
+		},
+		{
+			name:          "absolute_path_opts_out_and_stands_down",
+			buildable:     outsideDir,
+			wantStandDown: true,
+			wantCmd:       []string{"npm", "run", "start"},
+		},
+		{
+			name:          "escaping_symlink_opts_out_and_stands_down",
+			buildable:     "escape_dir",
+			wantStandDown: true,
+			wantCmd:       []string{"npm", "run", "start"},
+		},
+		{
+			name:          "missing_dir_opts_out_and_stands_down",
+			buildable:     "apps/missing",
+			wantStandDown: true,
+			wantCmd:       []string{"npm", "run", "start"},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			ws := setupContainmentWorkspace(t, outsideDir)
+
+			t.Setenv("GOOGLE_WEB_FRAMEWORKS", "true")
+			t.Setenv("X_GOOGLE_RELEASE_TRACK", "ALPHA")
+			t.Setenv("GOOGLE_WEB_PRUNE", "true")
+			t.Setenv("GOOGLE_ENTRYPOINT", "")
+			t.Setenv("GOOGLE_BUILDABLE", tc.buildable)
+
+			var logBuf bytes.Buffer
+			ctx := gcp.NewContext(
+				gcp.WithApplicationRoot(ws),
+				gcp.WithLogger(log.New(&logBuf, "", 0)),
+			)
+			ctx.AddWebProcess([]string{"npm", "run", "start"})
+
+			res, err := DetectFn(ctx)
+			if err != nil {
+				t.Fatalf("DetectFn() with GOOGLE_BUILDABLE=%q unexpected error: %v", tc.buildable, err)
+			}
+			if gotPass := res.Result().Pass; gotPass != tc.wantPass {
+				t.Errorf("DetectFn() with GOOGLE_BUILDABLE=%q pass = %v, want %v (reason: %s)", tc.buildable, gotPass, tc.wantPass, res.Reason())
+			}
+
+			if err := BuildFn(ctx); err != nil {
+				t.Fatalf("BuildFn() with GOOGLE_BUILDABLE=%q unexpected error: %v", tc.buildable, err)
+			}
+			if len(ctx.Processes()) != 1 {
+				t.Fatalf("BuildFn() with GOOGLE_BUILDABLE=%q len(ctx.Processes()) = %d, want 1", tc.buildable, len(ctx.Processes()))
+			}
+			if diff := cmp.Diff(tc.wantCmd, ctx.Processes()[0].Command); diff != "" {
+				t.Errorf("BuildFn() with GOOGLE_BUILDABLE=%q web process command diff (-want +got):\n%s", tc.buildable, diff)
+			}
+			srcPath := filepath.Join(ws, "src")
+			_, srcErr := os.Lstat(srcPath)
+			if srcErr != nil && !os.IsNotExist(srcErr) {
+				t.Fatalf("os.Lstat(%q) with GOOGLE_BUILDABLE=%q unexpected error: %v", srcPath, tc.buildable, srcErr)
+			}
+			if gotPruned := os.IsNotExist(srcErr); gotPruned != tc.wantPruned {
+				t.Errorf("os.IsNotExist(os.Lstat(%q)) with GOOGLE_BUILDABLE=%q = %v (err=%v), want %v", srcPath, tc.buildable, gotPruned, srcErr, tc.wantPruned)
+			}
+			if gotStandDown := strings.Contains(logBuf.String(), "[webbundle] Standing down ("); gotStandDown != tc.wantStandDown {
+				t.Errorf("BuildFn() with GOOGLE_BUILDABLE=%q logged stand-down = %v, want %v (logs: %q)", tc.buildable, gotStandDown, tc.wantStandDown, logBuf.String())
+			}
+		})
+	}
+}
+
+func TestBuildableContainmentParentTraversal(t *testing.T) {
+	outsideDir := setupContainmentOutsideDir(t)
+	ws := setupContainmentWorkspace(t, outsideDir)
+	relOutside, err := filepath.Rel(ws, outsideDir)
+	if err != nil {
+		t.Fatalf("filepath.Rel(%q, %q) failed: %v", ws, outsideDir, err)
+	}
+
+	t.Setenv("GOOGLE_WEB_FRAMEWORKS", "true")
+	t.Setenv("X_GOOGLE_RELEASE_TRACK", "ALPHA")
+	t.Setenv("GOOGLE_WEB_PRUNE", "true")
+	t.Setenv("GOOGLE_ENTRYPOINT", "")
+	t.Setenv("GOOGLE_BUILDABLE", relOutside)
+
+	var logBuf bytes.Buffer
+	ctx := gcp.NewContext(
+		gcp.WithApplicationRoot(ws),
+		gcp.WithLogger(log.New(&logBuf, "", 0)),
+	)
+	ctx.AddWebProcess([]string{"npm", "run", "start"})
+
+	res, err := DetectFn(ctx)
+	if err != nil {
+		t.Fatalf("DetectFn() with GOOGLE_BUILDABLE=%q unexpected error: %v", relOutside, err)
+	}
+	if gotPass := res.Result().Pass; gotPass {
+		t.Errorf("DetectFn() with GOOGLE_BUILDABLE=%q pass = %v, want false (reason: %s)", relOutside, gotPass, res.Reason())
+	}
+
+	if err := BuildFn(ctx); err != nil {
+		t.Fatalf("BuildFn() with GOOGLE_BUILDABLE=%q unexpected error: %v", relOutside, err)
+	}
+	if len(ctx.Processes()) != 1 {
+		t.Fatalf("BuildFn() with GOOGLE_BUILDABLE=%q len(ctx.Processes()) = %d, want 1", relOutside, len(ctx.Processes()))
+	}
+	wantCmd := []string{"npm", "run", "start"}
+	if diff := cmp.Diff(wantCmd, ctx.Processes()[0].Command); diff != "" {
+		t.Errorf("BuildFn() with GOOGLE_BUILDABLE=%q web process command diff (-want +got):\n%s", relOutside, diff)
+	}
+	srcPath := filepath.Join(ws, "src")
+	if _, err := os.Lstat(srcPath); err != nil {
+		t.Errorf("os.Lstat(%q) with GOOGLE_BUILDABLE=%q = %v, want nil (src preserved on stand-down)", srcPath, relOutside, err)
+	}
+	if !strings.Contains(logBuf.String(), "[webbundle] Standing down (") {
+		t.Errorf("BuildFn() with GOOGLE_BUILDABLE=%q logs = %q, want stand-down warning", relOutside, logBuf.String())
+	}
+}
+
 const validBundleYAML = `version: "v2"
 runConfig:
   runCommand: "node .cloudrun/serve.js"
@@ -789,4 +996,43 @@ func setupWorkspaceFiles(t *testing.T, root string, files map[string]string) {
 			t.Fatalf("WriteFile(%q) failed: %v", abs, err)
 		}
 	}
+}
+
+func setupContainmentOutsideDir(t *testing.T) string {
+	t.Helper()
+	outsideDir := t.TempDir()
+	setupWorkspaceFiles(t, outsideDir, map[string]string{
+		"next.config.mjs": "export default {};",
+		"package.json":    `{"dependencies":{"next":"16.4.3"},"scripts":{"start":"next start"}}`,
+	})
+	return outsideDir
+}
+
+func setupContainmentWorkspace(t *testing.T, outsideDir string) string {
+	t.Helper()
+	ws := t.TempDir()
+	setupWorkspaceFiles(t, ws, map[string]string{
+		"next.config.mjs":                                   "export default {};",
+		"package.json":                                      `{"scripts":{"start":"next start"}}`,
+		"src/app/page.tsx":                                  "export default function Page() {}",
+		"public/logo.png":                                   "logo",
+		".cloudrun/bundle.yaml":                             validBundleYAML,
+		".cloudrun/serve.js":                                "console.log('serve');",
+		".cloudrun/next-routing.json":                       `{"version":1}`,
+		".next/static/chunks/app.js":                        "chunk",
+		".next/standalone/package.json":                     `{"name":"app"}`,
+		".next/standalone/server.js":                        "console.log('standalone');",
+		".next/standalone/.next/required-server-files.json": `{"version":1}`,
+		".next/standalone/node_modules/next/package.json":   `{"name":"next"}`,
+	})
+	for link, target := range map[string]string{
+		"root_link":  ".",
+		"escape_dir": outsideDir,
+	} {
+		linkPath := filepath.Join(ws, link)
+		if err := os.Symlink(target, linkPath); err != nil {
+			t.Fatalf("os.Symlink(%q, %q) failed: %v", target, linkPath, err)
+		}
+	}
+	return ws
 }

@@ -31,7 +31,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/GoogleCloudPlatform/buildpacks/pkg/firebase/util"
 	gcp "github.com/GoogleCloudPlatform/buildpacks/pkg/gcpbuildpack"
 	"github.com/GoogleCloudPlatform/buildpacks/pkg/nodejs"
 	"github.com/GoogleCloudPlatform/buildpacks/pkg/webbundle"
@@ -73,7 +72,10 @@ func DetectFn(ctx *gcp.Context) (gcp.DetectResult, error) {
 		return gcp.OptOut(nodejs.WebFrameworksDisabledReason), nil
 	}
 
-	appDir := util.ApplicationDirectory(ctx)
+	appDir, err := nodejs.BuildableAppDir(ctx.ApplicationRoot())
+	if err != nil {
+		return gcp.OptOut(err.Error()), nil
+	}
 	for _, cfg := range nextConfigFiles {
 		exists, err := ctx.FileExists(filepath.Join(appDir, cfg))
 		if err != nil {
@@ -139,7 +141,11 @@ func BuildFn(ctx *gcp.Context) error {
 		return nil
 	}
 
-	appDir := util.ApplicationDirectory(ctx)
+	appDir, err := nodejs.BuildableAppDir(rootDir)
+	if err != nil {
+		ctx.Warnf("[webbundle] Standing down (%v); leaving default start command unchanged.", err)
+		return nil
+	}
 	standDownReason, err := nodejs.WebStandDownReason(ctx, appDir)
 	if err != nil {
 		ctx.Warnf("[webbundle] Failed to inspect start configuration (%v); standing down and leaving default start command unchanged.", err)

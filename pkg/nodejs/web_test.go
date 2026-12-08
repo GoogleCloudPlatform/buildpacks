@@ -363,6 +363,55 @@ func TestBuildableSubdir(t *testing.T) {
 	}
 }
 
+func TestBuildableAppDir(t *testing.T) {
+	rootDir := t.TempDir()
+	outsideDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(rootDir, "apps/web"), 0755); err != nil {
+		t.Fatalf("os.MkdirAll(apps/web) failed: %v", err)
+	}
+	for link, target := range map[string]string{
+		"apps/link":  "web",
+		"root_link":  ".",
+		"escape_dir": outsideDir,
+	} {
+		if err := os.Symlink(target, filepath.Join(rootDir, link)); err != nil {
+			t.Fatalf("os.Symlink(%q, %q) failed: %v", target, link, err)
+		}
+	}
+
+	testCases := []struct {
+		name      string
+		buildable string
+		wantDir   string
+		wantErr   bool
+	}{
+		{name: "unset", buildable: "", wantDir: rootDir},
+		{name: "dot", buildable: ".", wantDir: rootDir},
+		{name: "dot_slash", buildable: "./", wantDir: rootDir},
+		{name: "symlink_to_root", buildable: "root_link", wantDir: rootDir},
+		{name: "subdir", buildable: "apps/web", wantDir: filepath.Join(rootDir, "apps/web")},
+		{name: "subdir_with_inner_dot_dot", buildable: "apps/../apps/web", wantDir: filepath.Join(rootDir, "apps/web")},
+		{name: "symlink_inside_root", buildable: "apps/link", wantDir: filepath.Join(rootDir, "apps/link")},
+		{name: "parent_traversal", buildable: "../x", wantErr: true},
+		{name: "absolute_path", buildable: filepath.Join(rootDir, "apps/web"), wantErr: true},
+		{name: "symlink_escaping_root", buildable: "escape_dir", wantErr: true},
+		{name: "missing_dir", buildable: "apps/missing", wantErr: true},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(env.Buildable, tc.buildable)
+			gotDir, err := BuildableAppDir(rootDir)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("%s: BuildableAppDir(%q) with %s=%q error = %v, wantErr %v", tc.name, rootDir, env.Buildable, tc.buildable, err, tc.wantErr)
+			}
+			if gotDir != tc.wantDir {
+				t.Errorf("%s: BuildableAppDir(%q) with %s=%q = %q, want %q", tc.name, rootDir, env.Buildable, tc.buildable, gotDir, tc.wantDir)
+			}
+		})
+	}
+}
+
 func TestDecodeYAML(t *testing.T) {
 	var got struct {
 		Version string `yaml:"version"`
@@ -712,6 +761,63 @@ func TestWebStandDownReason(t *testing.T) {
 			gotAllow := reason == ""
 			if gotAllow != tc.wantAllow {
 				t.Errorf("WebStandDownReason() reason = %q (allow=%v), want allow=%v", reason, gotAllow, tc.wantAllow)
+			}
+		})
+	}
+}
+
+func TestWebStandDownReasonBuildableContainment(t *testing.T) {
+	rootDir := t.TempDir()
+	outsideDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(rootDir, "package.json"), []byte(`{"scripts":{"start":"next start"}}`), 0644); err != nil {
+		t.Fatalf("os.WriteFile(root package.json) failed: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(outsideDir, "package.json"), []byte(`{"scripts":{"start":"next start"}}`), 0644); err != nil {
+		t.Fatalf("os.WriteFile(outside package.json) failed: %v", err)
+	}
+	for link, target := range map[string]string{
+		"root_link":  ".",
+		"escape_dir": outsideDir,
+	} {
+		if err := os.Symlink(target, filepath.Join(rootDir, link)); err != nil {
+			t.Fatalf("os.Symlink(%q, %q) failed: %v", target, link, err)
+		}
+	}
+	relOutside, err := filepath.Rel(rootDir, outsideDir)
+	if err != nil {
+		t.Fatalf("filepath.Rel(%q, %q) failed: %v", rootDir, outsideDir, err)
+	}
+
+	testCases := []struct {
+		name      string
+		buildable string
+		appDir    string
+		wantAllow bool
+	}{
+		{name: "dot_allows_root", buildable: ".", wantAllow: true},
+		{name: "dot_slash_allows_root", buildable: "./", wantAllow: true},
+		{name: "symlink_to_root_allows_root", buildable: "root_link", wantAllow: true},
+		{name: "empty_appdir_traversal_stands_down", buildable: relOutside, wantAllow: false},
+		{name: "empty_appdir_absolute_stands_down", buildable: outsideDir, wantAllow: false},
+		{name: "empty_appdir_escaping_symlink_stands_down", buildable: "escape_dir", wantAllow: false},
+		{name: "empty_appdir_missing_stands_down", buildable: "apps/missing", wantAllow: false},
+		{name: "explicit_outside_appdir_stands_down", appDir: outsideDir, wantAllow: false},
+		{name: "explicit_escaping_symlink_appdir_stands_down", appDir: filepath.Join(rootDir, "escape_dir"), wantAllow: false},
+		{name: "explicit_root_symlink_appdir_allows_root", appDir: filepath.Join(rootDir, "root_link"), wantAllow: true},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(env.Entrypoint, "")
+			t.Setenv(env.Buildable, tc.buildable)
+			ctx := gcpbuildpack.NewContext(gcpbuildpack.WithApplicationRoot(rootDir))
+			reason, err := WebStandDownReason(ctx, tc.appDir)
+			if err != nil {
+				t.Fatalf("%s: WebStandDownReason() unexpected error: %v", tc.name, err)
+			}
+			gotAllow := reason == ""
+			if gotAllow != tc.wantAllow {
+				t.Errorf("%s: WebStandDownReason() reason = %q (allow=%v), want allow=%v", tc.name, reason, gotAllow, tc.wantAllow)
 			}
 		})
 	}

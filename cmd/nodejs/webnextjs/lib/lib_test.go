@@ -15,6 +15,8 @@
 package lib
 
 import (
+	"bytes"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -169,6 +171,46 @@ func TestDetect(t *testing.T) {
 			},
 			envs: []string{"GOOGLE_WEB_FRAMEWORKS=true", "X_GOOGLE_RELEASE_TRACK=ALPHA", "GOOGLE_BUILDABLE=apps/web"},
 			want: 0,
+		},
+		{
+			name: "opts_in_when_google_buildable_is_dot",
+			files: map[string]string{
+				"next.config.ts": "",
+			},
+			envs: []string{"GOOGLE_WEB_FRAMEWORKS=true", "X_GOOGLE_RELEASE_TRACK=ALPHA", "GOOGLE_BUILDABLE=."},
+			want: 0,
+		},
+		{
+			name: "opts_in_when_google_buildable_is_dot_slash",
+			files: map[string]string{
+				"package.json": `{"dependencies": {"next": "16.4.3"}}`,
+			},
+			envs: []string{"GOOGLE_WEB_FRAMEWORKS=true", "X_GOOGLE_RELEASE_TRACK=ALPHA", "GOOGLE_BUILDABLE=./"},
+			want: 0,
+		},
+		{
+			name: "opts_out_when_google_buildable_escapes_root",
+			files: map[string]string{
+				"package.json": `{"dependencies": {"next": "16.4.3"}}`,
+			},
+			envs: []string{"GOOGLE_WEB_FRAMEWORKS=true", "X_GOOGLE_RELEASE_TRACK=ALPHA", "GOOGLE_BUILDABLE=../outside"},
+			want: 100,
+		},
+		{
+			name: "opts_out_when_google_buildable_is_absolute",
+			files: map[string]string{
+				"package.json": `{"dependencies": {"next": "16.4.3"}}`,
+			},
+			envs: []string{"GOOGLE_WEB_FRAMEWORKS=true", "X_GOOGLE_RELEASE_TRACK=ALPHA", "GOOGLE_BUILDABLE=/etc"},
+			want: 100,
+		},
+		{
+			name: "opts_out_when_google_buildable_missing_dir",
+			files: map[string]string{
+				"package.json": `{"dependencies": {"next": "16.4.3"}}`,
+			},
+			envs: []string{"GOOGLE_WEB_FRAMEWORKS=true", "X_GOOGLE_RELEASE_TRACK=ALPHA", "GOOGLE_BUILDABLE=apps/missing"},
+			want: 100,
 		},
 	}
 
@@ -511,6 +553,32 @@ importers:
 			wantInstallCmd:   "npm install --prefix web_nextjs_adapter @google-cloud/adapter-nextjs@0.1.0",
 			wantLogSubstring: "Standing down: failed to install @google-cloud/adapter-nextjs@0.1.0",
 		},
+		{
+			name: "happy_path_google_buildable_dot",
+			files: map[string]string{
+				"package.json": `{
+					"scripts": {"build": "next build", "start": "next start"},
+					"dependencies": {"next": "16.4.3"}
+				}`,
+			},
+			envs:           []string{"GOOGLE_WEB_FRAMEWORKS=true", "X_GOOGLE_RELEASE_TRACK=ALPHA", "GOOGLE_BUILDABLE=./"},
+			wantInstallCmd: "npm install --prefix web_nextjs_adapter @google-cloud/adapter-nextjs@0.1.0",
+			wantMetadata: map[bmd.MetadataID]bmd.MetadataValue{
+				bmd.FrameworkName:    "nextjs",
+				bmd.FrameworkVersion: "16.4.3",
+			},
+		},
+		{
+			name: "stands_down_on_google_buildable_traversal",
+			files: map[string]string{
+				"package.json": `{
+					"scripts": {"build": "next build", "start": "next start"},
+					"dependencies": {"next": "16.4.3"}
+				}`,
+			},
+			envs:             []string{"GOOGLE_WEB_FRAMEWORKS=true", "X_GOOGLE_RELEASE_TRACK=ALPHA", "GOOGLE_BUILDABLE=../outside"},
+			wantLogSubstring: `Standing down: GOOGLE_BUILDABLE="../outside" is not a relative path inside the application root`,
+		},
 	}
 
 	for _, tc := range testCases {
@@ -712,6 +780,65 @@ func TestBuildCopiesProjectNPMRCToAdapterLayer(t *testing.T) {
 			}
 			if string(got) != tc.npmrc {
 				t.Errorf("adapter layer .npmrc = %q, want %q", got, tc.npmrc)
+			}
+		})
+	}
+}
+
+func TestBuildableSymlinkAndTraversalContainment(t *testing.T) {
+	rootDir := t.TempDir()
+	outsideDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outsideDir, "next.config.js"), []byte("module.exports = {};"), 0644); err != nil {
+		t.Fatalf("os.WriteFile(outside next.config.js) failed: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(outsideDir, "package.json"), []byte(`{"dependencies":{"next":"16.4.3"}}`), 0644); err != nil {
+		t.Fatalf("os.WriteFile(outside package.json) failed: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(rootDir, "package.json"), []byte(`{"dependencies":{"express":"4.19.0"}}`), 0644); err != nil {
+		t.Fatalf("os.WriteFile(root package.json) failed: %v", err)
+	}
+	if err := os.Symlink(outsideDir, filepath.Join(rootDir, "escape_dir")); err != nil {
+		t.Fatalf("os.Symlink(escape_dir) failed: %v", err)
+	}
+	relOutside, err := filepath.Rel(rootDir, outsideDir)
+	if err != nil {
+		t.Fatalf("filepath.Rel(%q, %q) failed: %v", rootDir, outsideDir, err)
+	}
+
+	testCases := []struct {
+		name      string
+		buildable string
+	}{
+		{name: "escaping_symlink", buildable: "escape_dir"},
+		{name: "parent_traversal", buildable: relOutside},
+		{name: "absolute_path", buildable: outsideDir},
+		{name: "missing_dir", buildable: "apps/missing"},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("GOOGLE_WEB_FRAMEWORKS", "true")
+			t.Setenv("X_GOOGLE_RELEASE_TRACK", "ALPHA")
+			t.Setenv("GOOGLE_BUILDABLE", tc.buildable)
+
+			var logBuf bytes.Buffer
+			ctx := gcp.NewContext(
+				gcp.WithApplicationRoot(rootDir),
+				gcp.WithLogger(log.New(&logBuf, "", 0)),
+			)
+			res, err := DetectFn(ctx)
+			if err != nil {
+				t.Fatalf("%s: DetectFn() unexpected error: %v", tc.name, err)
+			}
+			if res.Result().Pass {
+				t.Errorf("%s: DetectFn() passed with GOOGLE_BUILDABLE=%q, want opt-out", tc.name, tc.buildable)
+			}
+
+			if err := BuildFn(ctx); err != nil {
+				t.Fatalf("%s: BuildFn() unexpected error: %v", tc.name, err)
+			}
+			if !strings.Contains(logBuf.String(), "[webnextjs] Standing down:") {
+				t.Errorf("%s: BuildFn() logs = %q, want stand-down warning", tc.name, logBuf.String())
 			}
 		})
 	}

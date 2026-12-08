@@ -10,7 +10,6 @@ go_library(
         "//:__subpackages__",
     ],
     deps = [
-        "//pkg/firebase/util",
         "//pkg/gcpbuildpack",
         "//pkg/nodejs",
         "//pkg/webbundle",

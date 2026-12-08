@@ -137,6 +137,23 @@ func BuildableSubdir(rootDir string) (string, bool, error) {
 	return dir, true, nil
 }
 
+// BuildableAppDir returns the absolute path of the application directory inside
+// rootDir. When GOOGLE_BUILDABLE is unset or resolves to rootDir itself (for
+// example "." or "./"), it returns rootDir. Otherwise it validates
+// GOOGLE_BUILDABLE with BuildableSubdir and returns an error when it is an
+// absolute path, leaves rootDir through "..", cannot be resolved, or resolves
+// through a symbolic link to a location outside rootDir.
+func BuildableAppDir(rootDir string) (string, error) {
+	dir, ok, err := BuildableSubdir(rootDir)
+	if err != nil {
+		return "", err
+	}
+	if !ok {
+		return rootDir, nil
+	}
+	return dir, nil
+}
+
 // DecodeYAML unmarshals YAML data into out. It exists because the repository's
 // open-source export supports only gopkg.in/yaml.v2 (go.mod pins it, and
 // copy.bara.sky maps only third_party/golang/yaml), and pkg/nodejs is already
@@ -282,9 +299,28 @@ func WebStandDownReason(ctx *gcp.Context, appDir string) (string, error) {
 	rootDir := ctx.ApplicationRoot()
 	buildable := strings.TrimSpace(os.Getenv(env.Buildable))
 	if appDir == "" {
-		appDir = rootDir
-		if buildable != "" && rootDir != "" {
-			appDir = filepath.Join(rootDir, buildable)
+		if rootDir != "" {
+			resolvedDir, err := BuildableAppDir(rootDir)
+			if err != nil {
+				return err.Error(), nil
+			}
+			appDir = resolvedDir
+		}
+	} else if rootDir != "" {
+		realRoot, err := filepath.EvalSymlinks(rootDir)
+		if err != nil {
+			return fmt.Sprintf("resolving application root %q: %v", rootDir, err), nil
+		}
+		realApp, err := filepath.EvalSymlinks(appDir)
+		if err != nil {
+			return fmt.Sprintf("resolving application directory %q: %v", appDir, err), nil
+		}
+		rel, err := filepath.Rel(realRoot, realApp)
+		if err != nil || !filepath.IsLocal(rel) {
+			return fmt.Sprintf("application directory %q resolves to %q, which is outside the application root", appDir, realApp), nil
+		}
+		if rel == "." {
+			appDir = rootDir
 		}
 	}
 

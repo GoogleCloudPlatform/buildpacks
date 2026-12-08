@@ -13,7 +13,6 @@ go_library(
         "//pkg/ar",
         "//pkg/buildermetadata",
         "//pkg/env",
-        "//pkg/firebase/util",
         "//pkg/gcpbuildpack",
         "//pkg/nodejs",
         "@com_github_buildpacks_libcnb_v2//:go_default_library",

@@ -24,7 +24,6 @@ import (
 	"github.com/GoogleCloudPlatform/buildpacks/pkg/ar"
 	"github.com/GoogleCloudPlatform/buildpacks/pkg/buildermetadata"
 	"github.com/GoogleCloudPlatform/buildpacks/pkg/env"
-	"github.com/GoogleCloudPlatform/buildpacks/pkg/firebase/util"
 	gcp "github.com/GoogleCloudPlatform/buildpacks/pkg/gcpbuildpack"
 	"github.com/GoogleCloudPlatform/buildpacks/pkg/nodejs"
 	"github.com/buildpacks/libcnb/v2"
@@ -62,7 +61,10 @@ func DetectFn(ctx *gcp.Context) (gcp.DetectResult, error) {
 		return gcp.OptOut(nodejs.WebFrameworksDisabledReason), nil
 	}
 
-	appDir := util.ApplicationDirectory(ctx)
+	appDir, err := nodejs.BuildableAppDir(ctx.ApplicationRoot())
+	if err != nil {
+		return gcp.OptOut(err.Error()), nil
+	}
 	for _, cfg := range supportedNextConfigFiles {
 		exists, err := ctx.FileExists(appDir, cfg)
 		if err != nil {
@@ -104,13 +106,18 @@ func DetectFn(ctx *gcp.Context) (gcp.DetectResult, error) {
 // @google-cloud/adapter-nextjs in a build-only layer, and configures
 // build-time environment variables for Next.js adapter integration.
 func BuildFn(ctx *gcp.Context) error {
-	appDir := util.ApplicationDirectory(ctx)
 	rootDir := ctx.ApplicationRoot()
 
 	// Remove any stale or accidentally committed /workspace/.cloudrun
 	// directory before build.
 	if err := ctx.RemoveAll(filepath.Join(rootDir, ".cloudrun")); err != nil {
 		return err
+	}
+
+	appDir, err := nodejs.BuildableAppDir(rootDir)
+	if err != nil {
+		ctx.Warnf("[webnextjs] Standing down: %v; continuing with generic Node.js build.", err)
+		return nil
 	}
 
 	// Stand-down 1: GOOGLE_FUNCTION_TARGET set.
