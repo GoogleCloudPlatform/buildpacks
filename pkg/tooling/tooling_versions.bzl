@@ -5,7 +5,7 @@ Tooling versions generated from tooling.textproto.
 TOOLING_VERSIONS = {
     "python": {
         "default": {
-            "uv": "0.13.12",
+            "uv": "0.13.13",
             "poetry": "2.5.2",
             "setuptools": "84.2.1",
         },
