@@ -273,6 +273,10 @@
   license_name: MIT
   license_path: /usr/local/share/licenses/lifecycle/github.com/klauspost/cpuid/v2/LICENSE
 
+- package: github.com/klauspost/pgzip
+  license_name: MIT
+  license_path: /usr/local/share/licenses/lifecycle/github.com/klauspost/pgzip/LICENSE
+
 - package: github.com/kylelemons/godebug
   license_name: Apache-2.0
   license_path: /usr/local/share/licenses/lifecycle/github.com/kylelemons/godebug/LICENSE
