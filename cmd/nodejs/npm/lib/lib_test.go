@@ -299,6 +299,40 @@ func runBuildFnForTest(t *testing.T, layersDir string, files map[string]string, 
 			} else {
 				res.ranNPMInstall = true
 			}
+			if strings.Contains(files["package-lock.json"], `"node_modules/next"`) {
+				nmNext := filepath.Join(codeDir, "node_modules", "next")
+				if err := os.MkdirAll(nmNext, 0755); err != nil {
+					t.Errorf("os.MkdirAll(%q) failed: %v", nmNext, err)
+				}
+				if err := os.WriteFile(filepath.Join(nmNext, "package.json"), []byte(`{"name":"next","version":"15.1.9"}`), 0644); err != nil {
+					t.Errorf("os.WriteFile(next/package.json) failed: %v", err)
+				}
+			}
+		case cmd == "npm" && len(args) >= 2 && args[0] == "run" && args[1] == "build":
+			if strings.Contains(files["package.json"], `"next build"`) {
+				webpackDir := filepath.Join(codeDir, ".next", "cache", "webpack")
+				if err := os.MkdirAll(webpackDir, 0755); err != nil {
+					t.Errorf("os.MkdirAll(%q) failed: %v", webpackDir, err)
+				}
+				if err := os.WriteFile(filepath.Join(webpackDir, "chunk.pack"), []byte("webpack-cache-payload"), 0644); err != nil {
+					t.Errorf("os.WriteFile(chunk.pack) failed: %v", err)
+				}
+				if err := os.WriteFile(filepath.Join(codeDir, ".next", "cache", ".tsbuildinfo"), []byte("tsbuildinfo-payload"), 0644); err != nil {
+					t.Errorf("os.WriteFile(.tsbuildinfo) failed: %v", err)
+				}
+				if fetchTag := files[".test_fetch_cache_entry"]; fetchTag != "" {
+					fetchDir := filepath.Join(codeDir, ".next", "cache", "fetch-cache")
+					if err := os.MkdirAll(fetchDir, 0755); err != nil {
+						t.Errorf("os.MkdirAll(%q) failed: %v", fetchDir, err)
+					}
+					if err := os.WriteFile(filepath.Join(fetchDir, fetchTag), []byte(fetchTag), 0644); err != nil {
+						t.Errorf("os.WriteFile(%q) failed: %v", fetchTag, err)
+					}
+				}
+				if err := os.WriteFile(filepath.Join(codeDir, ".next", "BUILD_ID"), []byte("build-id-123"), 0644); err != nil {
+					t.Errorf("os.WriteFile(BUILD_ID) failed: %v", err)
+				}
+			}
 		}
 		return exec.Command("true")
 	}
@@ -454,23 +488,25 @@ func TestBuildCacheModes(t *testing.T) {
 		"package-lock.json": sampleNextLockfile,
 	}
 	testCases := []struct {
-		name                string
-		seedCache           bool
-		envs                map[string]string
-		opts                []gcp.ContextOption
-		wantSavedModules    bool
-		wantModuleCacheTOML bool
+		name                   string
+		seedCache              bool
+		envs                   map[string]string
+		opts                   []gcp.ContextOption
+		wantSavedModules       bool
+		wantModuleCacheTOML    bool
+		wantWorkspaceNextCache bool
 	}{
 		{
-			name: "flag_disabled_preserves_legacy_module_save",
+			name: "flag_disabled_preserves_legacy_module_save_and_workspace_next_cache",
 			envs: map[string]string{
 				env.NoCache: "true",
 			},
-			wantSavedModules:    true,
-			wantModuleCacheTOML: false,
+			wantSavedModules:       true,
+			wantModuleCacheTOML:    false,
+			wantWorkspaceNextCache: true,
 		},
 		{
-			name:      "no_cache_clears_stale_cache_and_skips_save",
+			name:      "no_cache_clears_stale_cache_skips_save_and_strips_workspace_next_cache",
 			seedCache: true,
 			envs: map[string]string{
 				env.OptimizeNPMBuild: "true",
@@ -478,7 +514,7 @@ func TestBuildCacheModes(t *testing.T) {
 			},
 		},
 		{
-			name: "cache_enabled_saves_modules_on_cold_build",
+			name: "cache_enabled_saves_modules_and_strips_workspace_next_cache",
 			envs: map[string]string{
 				env.OptimizeNPMBuild: "true",
 			},
@@ -486,14 +522,15 @@ func TestBuildCacheModes(t *testing.T) {
 			wantModuleCacheTOML: true,
 		},
 		{
-			name: "maker_devsync_skips_cache_copies",
+			name: "maker_devsync_skips_cache_copies_and_preserves_workspace_next_cache",
 			envs: map[string]string{
 				env.OptimizeNPMBuild:        "true",
 				env.DevSync:                 "true",
 				env.XGoogleDevSyncActivated: "true",
 			},
-			opts:                []gcp.ContextOption{gcp.WithCapability(nodejs.NPMCacheCopierCapability, nodejs.MakerNPMCacheCopier{})},
-			wantModuleCacheTOML: true,
+			opts:                   []gcp.ContextOption{gcp.WithCapability(nodejs.NPMCacheCopierCapability, nodejs.MakerNPMCacheCopier{})},
+			wantModuleCacheTOML:    true,
+			wantWorkspaceNextCache: true,
 		},
 	}
 
@@ -526,6 +563,109 @@ func TestBuildCacheModes(t *testing.T) {
 			if got := strings.Contains(string(rawTOML), "cache = true"); got != tc.wantModuleCacheTOML {
 				t.Errorf("npm_modules.toml cache=true is %v, want %v; content:\n%s", got, tc.wantModuleCacheTOML, string(rawTOML))
 			}
+			_, statErr := os.Stat(filepath.Join(res.codeDir, ".next", "cache"))
+			if got := (statErr == nil); got != tc.wantWorkspaceNextCache {
+				t.Errorf("workspace .next/cache exists = %v (err=%v), want %v", got, statErr, tc.wantWorkspaceNextCache)
+			}
 		})
+	}
+}
+
+func TestBuildStripNextCompilerCache(t *testing.T) {
+	t.Setenv(env.OptimizeNPMBuild, "true")
+	layersDir := t.TempDir()
+	// Omit "next" from root dependencies to verify hoisted monorepo/workspace Next.js detection.
+	files := map[string]string{
+		"package.json":            `{"name":"monorepo-root","scripts":{"build":"next build","start":"next start"}}`,
+		"package-lock.json":       sampleNextLockfile,
+		".test_fetch_cache_entry": "runtime-v1",
+	}
+
+	res := runBuildFnForTest(t, layersDir, files)
+	if !res.ranNPMCI || !res.copier.savedModules {
+		t.Fatalf("BuildFn() ranNPMCI=%v savedModules=%v, want both true", res.ranNPMCI, res.copier.savedModules)
+	}
+	if _, err := os.Stat(filepath.Join(res.codeDir, ".next", "cache", "webpack")); !os.IsNotExist(err) {
+		t.Errorf("BuildFn() stat(.next/cache/webpack) err = %v, want not-exist", err)
+	}
+	if _, err := os.Stat(filepath.Join(res.codeDir, ".next", "cache", ".tsbuildinfo")); !os.IsNotExist(err) {
+		t.Errorf("BuildFn() stat(.next/cache/.tsbuildinfo) err = %v, want not-exist", err)
+	}
+	if _, err := os.Stat(filepath.Join(res.codeDir, ".next", "cache", "fetch-cache", "runtime-v1")); err != nil {
+		t.Errorf("BuildFn() stat(.next/cache/fetch-cache/runtime-v1) err = %v, want nil (runtime fetch-cache preserved)", err)
+	}
+	if _, err := os.Stat(filepath.Join(res.codeDir, ".next", "BUILD_ID")); err != nil {
+		t.Errorf("BuildFn() stat(.next/BUILD_ID) err = %v, want nil", err)
+	}
+	if _, err := os.Stat(filepath.Join(layersDir, "next_cache")); !os.IsNotExist(err) {
+		t.Errorf("BuildFn() stat(layers/next_cache) err = %v, want not-exist", err)
+	}
+}
+
+func TestBuildStripNextCompilerCacheDisabledByDefault(t *testing.T) {
+	layersDir := t.TempDir()
+	files := map[string]string{
+		"package.json":      `{"name":"test-next-app","scripts":{"build":"next build","start":"next start"},"dependencies":{"next":"15.1.9"}}`,
+		"package-lock.json": sampleNextLockfile,
+	}
+
+	res := runBuildFnForTest(t, layersDir, files)
+	if _, err := os.Stat(filepath.Join(res.codeDir, ".next", "cache", "webpack", "chunk.pack")); err != nil {
+		t.Errorf("BuildFn(flag disabled) stat(.next/cache/webpack/chunk.pack) err = %v, want nil", err)
+	}
+	if _, err := os.Stat(filepath.Join(layersDir, "next_cache")); !os.IsNotExist(err) {
+		t.Errorf("BuildFn(flag disabled) stat(layers/next_cache) err = %v, want not-exist", err)
+	}
+}
+
+func TestStripNextCompilerCacheWarnsOnRemoveError(t *testing.T) {
+	wsDir := t.TempDir()
+	wsNextCache := filepath.Join(wsDir, ".next", "cache")
+	webpackDir := filepath.Join(wsNextCache, "webpack")
+	if err := os.MkdirAll(webpackDir, 0755); err != nil {
+		t.Fatalf("os.MkdirAll(%q) failed: %v", webpackDir, err)
+	}
+	if err := os.WriteFile(filepath.Join(webpackDir, "chunk.pack"), []byte("payload"), 0644); err != nil {
+		t.Fatalf("os.WriteFile(chunk.pack) failed: %v", err)
+	}
+	// Make .next/cache read-only so os.RemoveAll on its children fails with permission denied.
+	if err := os.Chmod(wsNextCache, 0555); err != nil {
+		t.Fatalf("os.Chmod(%q, 0555) failed: %v", wsNextCache, err)
+	}
+	t.Cleanup(func() {
+		_ = os.Chmod(wsNextCache, 0755)
+	})
+
+	ctx := gcp.NewContext()
+	// stripNextCompilerCache must warn rather than panic or fail the build.
+	stripNextCompilerCache(ctx, wsNextCache)
+
+	if os.Geteuid() != 0 {
+		if _, err := os.Stat(webpackDir); err != nil {
+			t.Errorf("stat(%q) after read-only removal err = %v, want nil (removal should have failed and warned)", webpackDir, err)
+		}
+	}
+}
+
+func TestStripNextCompilerCacheSkipsSymlinkDir(t *testing.T) {
+	wsDir := t.TempDir()
+	targetDir := t.TempDir()
+	targetWebpack := filepath.Join(targetDir, "webpack")
+	if err := os.MkdirAll(targetWebpack, 0755); err != nil {
+		t.Fatalf("os.MkdirAll(%q) failed: %v", targetWebpack, err)
+	}
+	if err := os.MkdirAll(filepath.Join(wsDir, ".next"), 0755); err != nil {
+		t.Fatalf("os.MkdirAll(.next) failed: %v", err)
+	}
+	wsNextCache := filepath.Join(wsDir, ".next", "cache")
+	if err := os.Symlink(targetDir, wsNextCache); err != nil {
+		t.Fatalf("os.Symlink(%q, %q) failed: %v", targetDir, wsNextCache, err)
+	}
+
+	ctx := gcp.NewContext()
+	stripNextCompilerCache(ctx, wsNextCache)
+
+	if _, err := os.Stat(targetWebpack); err != nil {
+		t.Errorf("stat(%q) err = %v, want nil (symlink target must not be modified)", targetWebpack, err)
 	}
 }

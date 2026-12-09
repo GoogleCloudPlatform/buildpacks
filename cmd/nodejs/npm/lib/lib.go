@@ -37,6 +37,18 @@ const (
 	cacheTag = "prod dependencies"
 )
 
+// nextCompilerCacheEntries lists Next.js compiler/bundler artifacts under `.next/cache` that are
+// safe to strip from the final runtime image. Runtime caches such as `.next/cache/fetch-cache` are
+// intentionally excluded so builds do not strip pre-warmed runtime entries from the container.
+var nextCompilerCacheEntries = []string{
+	"webpack",
+	"swc",
+	"turbopack",
+	"eslint",
+	".tsbuildinfo",
+	".rscinfo",
+}
+
 // DetectFn detects if package.json is present.
 func DetectFn(ctx *gcp.Context) (gcp.DetectResult, error) {
 	pkgJSONExists, err := ctx.FileExists("package.json")
@@ -188,6 +200,16 @@ NOTE: Running the default build script can be skipped by passing the empty envir
 			}
 		}
 
+		optimizeNPMBuild, _ := env.IsPresentAndTrue(env.OptimizeNPMBuild)
+		if isDevSync, _ := env.IsDevSync(); optimizeNPMBuild && !isDevSync {
+			hasNext, err := ctx.FileExists("node_modules", "next")
+			if err != nil {
+				ctx.Warnf("Skipping Next.js compiler cache cleanup: checking for next: %v", err)
+			} else if hasNext {
+				stripNextCompilerCache(ctx, filepath.Join(".next", "cache"))
+			}
+		}
+
 		if shouldPrune(ctx, pjs) {
 			// npm prune deletes devDependencies from node_modules
 			if _, err := ctx.Exec([]string{"npm", "prune", "--production"}, gcp.WithUserAttribution); err != nil {
@@ -314,4 +336,33 @@ func upgradeNPM(ctx *gcp.Context, pjs *nodejs.PackageJSON) error {
 		return err
 	}
 	return nil
+}
+
+func stripNextCompilerCache(ctx *gcp.Context, wsNextCache string) {
+	info, err := os.Lstat(wsNextCache)
+	if err != nil {
+		if !os.IsNotExist(err) {
+			ctx.Warnf("Skipping Next.js compiler cache cleanup: lstat %q: %v", wsNextCache, err)
+		}
+		return
+	}
+	if !info.IsDir() {
+		return
+	}
+	for _, entry := range nextCompilerCacheEntries {
+		target := filepath.Join(wsNextCache, entry)
+		if err := ctx.RemoveAll(target); err != nil {
+			ctx.Warnf("Failed to remove Next.js compiler cache %q: %v", target, err)
+		}
+	}
+	entries, err := os.ReadDir(wsNextCache)
+	if err != nil {
+		ctx.Warnf("Failed to read Next.js cache directory %q: %v", wsNextCache, err)
+		return
+	}
+	if len(entries) == 0 {
+		if err := ctx.RemoveAll(wsNextCache); err != nil {
+			ctx.Warnf("Failed to remove empty Next.js cache directory %q: %v", wsNextCache, err)
+		}
+	}
 }
