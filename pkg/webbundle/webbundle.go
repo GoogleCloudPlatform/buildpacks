@@ -41,10 +41,11 @@ const (
 
 	// PruneModeTrue deletes all files outside the keep-set.
 	PruneModeTrue = "true"
-	// PruneModeReportOnly logs what pruning would remove and deletes
-	// <distDir>/standalone.
+	// PruneModeReportOnly logs what pruning would remove without deleting any
+	// files from the workspace.
 	PruneModeReportOnly = "report-only"
-	// PruneModeFalse skips keep-set calculation and deletes <distDir>/standalone.
+	// PruneModeFalse skips keep-set calculation without deleting any files from
+	// the workspace.
 	PruneModeFalse = "false"
 
 	// CloudRunDirName is the workspace directory where adapter artifacts live.

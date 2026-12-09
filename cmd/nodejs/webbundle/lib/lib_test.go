@@ -174,7 +174,7 @@ func TestBuild(t *testing.T) {
 			wantExist:  []string{"package.json"},
 		},
 		{
-			name: "default_report_only_mode_deletes_standalone_and_sets_project_run_command",
+			name: "default_report_only_mode_preserves_standalone_and_sets_project_run_command",
 			files: map[string]string{
 				"package.json":                                      `{"scripts":{"start":"next start"}}`,
 				"node_modules/next/package.json":                    `{"name":"next"}`,
@@ -203,9 +203,9 @@ func TestBuild(t *testing.T) {
 				"src/app/page.tsx",
 				"data/Catalog.json",
 				".next/static/chunks/app.js",
-			},
-			wantNotExist: []string{
-				".next/standalone",
+				".next/cache/webpack/0.pack",
+				".next/standalone/server.js",
+				".next/standalone/node_modules/next/package.json",
 			},
 		},
 		{
@@ -272,7 +272,7 @@ func TestBuild(t *testing.T) {
 			},
 		},
 		{
-			name: "prune_false_deletes_standalone_and_sets_project_run_command",
+			name: "prune_false_preserves_standalone_and_sets_project_run_command",
 			files: map[string]string{
 				"package.json":                                      `{"scripts":{"start":"next start"}}`,
 				"node_modules/next/package.json":                    `{"name":"next"}`,
@@ -297,9 +297,8 @@ func TestBuild(t *testing.T) {
 			wantExist: []string{
 				"src/app/page.tsx",
 				".cloudrun/serve.js",
-			},
-			wantNotExist: []string{
-				".next/standalone",
+				".next/standalone/server.js",
+				".next/standalone/node_modules/next/package.json",
 			},
 		},
 		{
@@ -314,9 +313,9 @@ func TestBuild(t *testing.T) {
 				".next/standalone/node_modules/next/package.json":   `{"name":"next"}`,
 				// Note: .next/required-server-files.json is missing!
 			},
-			initialCmd:   []string{"npm", "run", "start"},
-			wantCmd:      []string{"npm", "run", "start"},
-			wantNotExist: []string{".next/standalone"},
+			initialCmd: []string{"npm", "run", "start"},
+			wantCmd:    []string{"npm", "run", "start"},
+			wantExist:  []string{".next/standalone/server.js"},
 		},
 		{
 			name: "missing_next_routing_json_when_using_serve_js_keeps_initial_start_command",
@@ -383,6 +382,26 @@ metadata:
 			wantExist:  []string{".next/standalone/server.js"},
 		},
 		{
+			name: "prestart_script_stands_down_and_keeps_user_start",
+			files: map[string]string{
+				"package.json":                                      `{"scripts":{"prestart":"prisma migrate deploy","start":"next start"}}`,
+				"src/app/page.tsx":                                  "export default function Page() {}",
+				".cloudrun/bundle.yaml":                             validBundleYAML,
+				".cloudrun/serve.js":                                "console.log('serve');",
+				".cloudrun/next-routing.json":                       `{"version":1}`,
+				".next/standalone/package.json":                     `{"name":"app"}`,
+				".next/standalone/server.js":                        "console.log('standalone');",
+				".next/standalone/.next/required-server-files.json": `{"version":1}`,
+				".next/standalone/node_modules/next/package.json":   `{"name":"next"}`,
+			},
+			envs: map[string]string{
+				"GOOGLE_WEB_PRUNE": "true",
+			},
+			initialCmd: []string{"npm", "run", "start"},
+			wantCmd:    []string{"npm", "run", "start"},
+			wantExist:  []string{"src/app/page.tsx", ".next/standalone/server.js"},
+		},
+		{
 			name: "failed_standalone_check_with_valid_fallback_files_uses_project_run_command",
 			files: map[string]string{
 				"package.json":                     `{"scripts":{"start":"next start"}}`,
@@ -391,7 +410,8 @@ metadata:
 				".cloudrun/serve.js":               "console.log('serve');",
 				".cloudrun/next-routing.json":      `{"version":1}`,
 				".next/required-server-files.json": `{"version":1}`,
-				// Note: .next/standalone/server.js is missing!
+				// Partial standalone dir missing node_modules/next fails CheckStandalone.
+				".next/standalone/server.js": "console.log('standalone');",
 			},
 			envs: map[string]string{
 				"GOOGLE_WEB_PRUNE": "true",
@@ -402,6 +422,7 @@ metadata:
 				{Key: "google.web-cache-guard", Value: "true"},
 				{Key: "google.web-serve-mode", Value: "project"},
 			},
+			wantExist: []string{".next/standalone/server.js"},
 		},
 		{
 			name: "failed_standalone_check_without_fallback_files_keeps_initial_start_command",
@@ -456,9 +477,9 @@ outputFiles:
 				".next/standalone/.next/required-server-files.json": `{"version":1}`,
 				".next/standalone/node_modules/next/package.json":   `{"name":"next"}`,
 			},
-			initialCmd:   []string{"npm", "run", "start"},
-			wantCmd:      []string{"npm", "run", "start"},
-			wantNotExist: []string{".next/standalone"},
+			initialCmd: []string{"npm", "run", "start"},
+			wantCmd:    []string{"npm", "run", "start"},
+			wantExist:  []string{".next/standalone/server.js"},
 		},
 		{
 			name: "report_only_without_project_run_command_and_user_standalone_start_preserves_standalone",
@@ -631,9 +652,47 @@ outputFiles:
 			},
 			wantExist: []string{
 				"apps/web/package.json",
+				"apps/web/.next/standalone/apps/web/server.js",
 			},
-			wantNotExist: []string{
-				"apps/web/.next/standalone",
+		},
+		{
+			name: "monorepo_root_prestart_script_stands_down_and_keeps_user_start",
+			files: map[string]string{
+				"package.json":          `{"scripts":{"prestart":"node scripts/init.js","start":"turbo run start --filter=web"}}`,
+				"apps/web/package.json": `{"name":"web","scripts":{"start":"next start"}}`,
+				".cloudrun/bundle.yaml": `version: "v2"
+runConfig:
+  runCommand: "node .cloudrun/serve.js"
+  projectRunCommand: "node .cloudrun/serve.js --project"
+metadata:
+  outputMode: "standalone"
+  projectDir: "apps/web"
+  distDir: "apps/web/.next"
+  serverDir: "apps/web/.next/standalone/apps/web"
+  runtimeManifest: ".cloudrun/next-routing.json"
+outputFiles:
+  serverApp:
+    include:
+      - "apps/web/.next/standalone"
+      - ".cloudrun"
+`,
+				".cloudrun/serve.js":                                                  "console.log('serve');",
+				".cloudrun/next-routing.json":                                         `{"version":1}`,
+				"apps/web/public/favicon.ico":                                         "icon",
+				"apps/web/.next/standalone/apps/web/package.json":                     `{"name":"web"}`,
+				"apps/web/.next/standalone/apps/web/server.js":                        "console.log('standalone');",
+				"apps/web/.next/standalone/apps/web/.next/required-server-files.json": `{"version":1}`,
+				"apps/web/.next/standalone/node_modules/next/package.json":            `{"name":"next"}`,
+			},
+			envs: map[string]string{
+				"GOOGLE_WEB_PRUNE": "true",
+				"GOOGLE_BUILDABLE": "apps/web",
+			},
+			initialCmd: []string{"npm", "run", "start"},
+			wantCmd:    []string{"npm", "run", "start"},
+			wantExist: []string{
+				"apps/web/public/favicon.ico",
+				"apps/web/.next/standalone/apps/web/server.js",
 			},
 		},
 		{

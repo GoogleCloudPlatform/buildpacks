@@ -268,9 +268,6 @@ func Prune(workspaceRoot string, schema *BundleSchema, mode string) (*PruneStats
 	}
 
 	if normalizedMode == PruneModeFalse {
-		if err := removeStandaloneDir(realRoot, schema); err != nil {
-			return stats, err
-		}
 		return stats, nil
 	}
 
@@ -283,11 +280,6 @@ func Prune(workspaceRoot string, schema *BundleSchema, mode string) (*PruneStats
 		files, bytes := countSubtreeStats(realRoot)
 		stats.KeptFiles = files
 		stats.KeptBytes = bytes
-		if normalizedMode == PruneModeReportOnly {
-			if err := removeStandaloneDir(realRoot, schema); err != nil {
-				return stats, err
-			}
-		}
 		return stats, nil
 	}
 
@@ -363,48 +355,9 @@ func Prune(workspaceRoot string, schema *BundleSchema, mode string) (*PruneStats
 
 	if normalizedMode == PruneModeReportOnly {
 		sort.Strings(stats.UntracedDataFiles)
-		if err := removeStandaloneDir(realRoot, schema); err != nil {
-			return stats, err
-		}
 	}
 
 	return stats, nil
-}
-
-func removeStandaloneDir(realRoot string, schema *BundleSchema) error {
-	if schema == nil || strings.TrimSpace(schema.Metadata.DistDir) == "" {
-		return nil
-	}
-	rawStandaloneRel := path.Join(schema.Metadata.DistDir, "standalone")
-	standaloneRel, err := CleanAndValidatePath(realRoot, rawStandaloneRel, false)
-	if err != nil {
-		return fmt.Errorf("validating standalone directory %q: %v", rawStandaloneRel, err)
-	}
-	if isSubpathOrEqual(standaloneRel, CloudRunDirName) || isSubpathOrEqual(CloudRunDirName, standaloneRel) {
-		return fmt.Errorf("refusing to remove standalone directory %q overlapping %s", standaloneRel, CloudRunDirName)
-	}
-	covered := false
-	for _, inc := range schema.OutputFiles.ServerApp.Include {
-		cleanInc := path.Clean(inc)
-		if cleanInc == "." || cleanInc == CloudRunDirName {
-			continue
-		}
-		if isSubpathOrEqual(standaloneRel, cleanInc) {
-			covered = true
-			break
-		}
-	}
-	if !covered {
-		return nil
-	}
-	standaloneAbs := filepath.Join(realRoot, filepath.FromSlash(standaloneRel))
-	if !isWithinRealRoot(realRoot, standaloneAbs) || standaloneAbs == realRoot {
-		return fmt.Errorf("standalone directory %q escapes workspace root", standaloneRel)
-	}
-	if err := os.RemoveAll(standaloneAbs); err != nil {
-		return fmt.Errorf("removing standalone directory %q: %v", standaloneRel, err)
-	}
-	return nil
 }
 
 func countEntryOrSubtreeStats(fullPath string, d fs.DirEntry) (int, int64) {

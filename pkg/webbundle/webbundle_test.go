@@ -662,13 +662,20 @@ func TestPrune_ModeReportOnly(t *testing.T) {
 		t.Errorf("Prune(report-only) UntracedDataFiles diff (-want +got):\n%s", diff)
 	}
 
-	// <distDir>/standalone must be deleted in report-only mode so image is not bloated.
-	if _, err := os.Lstat(filepath.Join(ws, "apps/web/.next/standalone")); !os.IsNotExist(err) {
-		t.Errorf("os.Lstat(apps/web/.next/standalone) after Prune(report-only) = %v, want os.IsNotExist", err)
+	// report-only mode must be completely non-destructive, preserving both
+	// <distDir>/standalone and the rest of the workspace.
+	mustExist := []string{
+		"apps/web/.next/standalone/apps/web/server.js",
+		"apps/web/.next/standalone/node_modules/next/package.json",
+		"apps/web/config/tenants.json",
+		"apps/web/src/page.tsx",
+		"apps/web/.next/cache/webpack/pack.gz",
+		"packages/unused-pkg/dist/index.js",
 	}
-	// Full project tree must remain intact in report-only mode.
-	if _, err := os.Stat(filepath.Join(ws, "apps/web/config/tenants.json")); err != nil {
-		t.Errorf("os.Stat(apps/web/config/tenants.json) after Prune(report-only) failed: %v, want file to exist", err)
+	for _, rel := range mustExist {
+		if _, err := os.Stat(filepath.Join(ws, filepath.FromSlash(rel))); err != nil {
+			t.Errorf("os.Stat(%q) after Prune(report-only) failed: %v, want file to exist", rel, err)
+		}
 	}
 }
 
@@ -677,26 +684,37 @@ func TestPrune_ModeFalse(t *testing.T) {
 	if _, err := Prune(ws, schema, PruneModeFalse); err != nil {
 		t.Fatalf("Prune(false) unexpected error: %v", err)
 	}
-	if _, err := os.Lstat(filepath.Join(ws, "apps/web/.next/standalone")); !os.IsNotExist(err) {
-		t.Errorf("os.Lstat(apps/web/.next/standalone) after Prune(false) = %v, want os.IsNotExist", err)
-	}
-	if _, err := os.Stat(filepath.Join(ws, "apps/web/src/page.tsx")); err != nil {
-		t.Errorf("os.Stat(apps/web/src/page.tsx) after Prune(false) failed: %v, want file to exist", err)
+	for _, rel := range []string{
+		"apps/web/.next/standalone/apps/web/server.js",
+		"apps/web/src/page.tsx",
+	} {
+		if _, err := os.Stat(filepath.Join(ws, filepath.FromSlash(rel))); err != nil {
+			t.Errorf("os.Stat(%q) after Prune(false) failed: %v, want file to exist", rel, err)
+		}
 	}
 }
 
 func TestPrune_DotInIncludeKeepsAllFiles(t *testing.T) {
-	ws, schema := setupPruneWorkspace(t)
-	schema.OutputFiles.ServerApp.Include = []string{"."}
-	stats, err := Prune(ws, schema, PruneModeTrue)
-	if err != nil {
-		t.Fatalf("Prune(true) with '.' in include failed: %v", err)
-	}
-	if stats.RemovedFiles != 0 {
-		t.Errorf("Prune(true) with '.' in include RemovedFiles = %d, want 0", stats.RemovedFiles)
-	}
-	if _, err := os.Stat(filepath.Join(ws, "packages/unused-pkg/dist/index.js")); err != nil {
-		t.Errorf("os.Stat(packages/unused-pkg/dist/index.js) after Prune(true) failed: %v, want file to exist", err)
+	for _, mode := range []string{PruneModeTrue, PruneModeReportOnly} {
+		t.Run(mode, func(t *testing.T) {
+			ws, schema := setupPruneWorkspace(t)
+			schema.OutputFiles.ServerApp.Include = []string{"."}
+			stats, err := Prune(ws, schema, mode)
+			if err != nil {
+				t.Fatalf("Prune(%s) with '.' in include failed: %v", mode, err)
+			}
+			if stats.RemovedFiles != 0 {
+				t.Errorf("Prune(%s) with '.' in include RemovedFiles = %d, want 0", mode, stats.RemovedFiles)
+			}
+			for _, rel := range []string{
+				"apps/web/.next/standalone/apps/web/server.js",
+				"packages/unused-pkg/dist/index.js",
+			} {
+				if _, err := os.Stat(filepath.Join(ws, filepath.FromSlash(rel))); err != nil {
+					t.Errorf("os.Stat(%q) after Prune(%s) failed: %v, want file to exist", rel, mode, err)
+				}
+			}
+		})
 	}
 }
 

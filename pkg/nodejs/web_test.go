@@ -555,11 +555,12 @@ importers:
 
 func TestWebStandDownReason(t *testing.T) {
 	testCases := []struct {
-		name      string
-		files     map[string]string
-		envs      map[string]string
-		appSubdir string
-		wantAllow bool
+		name            string
+		files           map[string]string
+		envs            map[string]string
+		appSubdir       string
+		wantAllow       bool
+		wantReasonMatch string
 	}{
 		{
 			name: "plain_next_start",
@@ -730,6 +731,67 @@ func TestWebStandDownReason(t *testing.T) {
 			appSubdir: "apps/web",
 			wantAllow: false,
 		},
+		{
+			name: "prestart_script_stands_down",
+			files: map[string]string{
+				"package.json": `{"scripts":{"prestart":"prisma migrate deploy","start":"next start"}}`,
+			},
+			wantAllow:       false,
+			wantReasonMatch: `package.json defines a "prestart" script "prisma migrate deploy"`,
+		},
+		{
+			name: "prestart_script_without_start_stands_down",
+			files: map[string]string{
+				"package.json": `{"scripts":{"build":"next build","prestart":"node scripts/gen-config.js"}}`,
+			},
+			wantAllow:       false,
+			wantReasonMatch: `package.json defines a "prestart" script "node scripts/gen-config.js"`,
+		},
+		{
+			name: "whitespace_only_prestart_script_allowed",
+			files: map[string]string{
+				"package.json": `{"scripts":{"prestart":"   ","start":"next start"}}`,
+			},
+			wantAllow: true,
+		},
+		{
+			name: "monorepo_with_app_prestart_script_stands_down",
+			files: map[string]string{
+				"package.json":          `{"scripts":{"start":"turbo run start --filter=web"}}`,
+				"apps/web/package.json": `{"name":"web","scripts":{"prestart":"prisma migrate deploy","start":"next start"}}`,
+			},
+			envs: map[string]string{
+				env.Buildable: "apps/web",
+			},
+			appSubdir:       "apps/web",
+			wantAllow:       false,
+			wantReasonMatch: `package.json defines a "prestart" script "prisma migrate deploy"`,
+		},
+		{
+			name: "monorepo_with_root_prestart_script_stands_down",
+			files: map[string]string{
+				"package.json":          `{"scripts":{"prestart":"node scripts/init.js","start":"turbo run start --filter=web"}}`,
+				"apps/web/package.json": `{"name":"web","scripts":{"start":"next start"}}`,
+			},
+			envs: map[string]string{
+				env.Buildable: "apps/web",
+			},
+			appSubdir:       "apps/web",
+			wantAllow:       false,
+			wantReasonMatch: `root package.json defines a "prestart" script "node scripts/init.js"`,
+		},
+		{
+			name: "monorepo_with_root_whitespace_prestart_script_allowed",
+			files: map[string]string{
+				"package.json":          `{"scripts":{"prestart":"  ","start":"turbo run start --filter=web"}}`,
+				"apps/web/package.json": `{"name":"web","scripts":{"start":"next start"}}`,
+			},
+			envs: map[string]string{
+				env.Buildable: "apps/web",
+			},
+			appSubdir: "apps/web",
+			wantAllow: true,
+		},
 	}
 
 	for _, tc := range testCases {
@@ -756,11 +818,14 @@ func TestWebStandDownReason(t *testing.T) {
 			ctx := gcpbuildpack.NewContext(gcpbuildpack.WithApplicationRoot(rootDir))
 			reason, err := WebStandDownReason(ctx, appDir)
 			if err != nil {
-				t.Fatalf("WebStandDownReason() unexpected error: %v", err)
+				t.Fatalf("WebStandDownReason(%q) unexpected error: %v", tc.name, err)
 			}
 			gotAllow := reason == ""
 			if gotAllow != tc.wantAllow {
-				t.Errorf("WebStandDownReason() reason = %q (allow=%v), want allow=%v", reason, gotAllow, tc.wantAllow)
+				t.Errorf("WebStandDownReason(%q) reason = %q (allow=%v), want allow=%v", tc.name, reason, gotAllow, tc.wantAllow)
+			}
+			if tc.wantReasonMatch != "" && reason != tc.wantReasonMatch {
+				t.Errorf("WebStandDownReason(%q) reason = %q, want %q", tc.name, reason, tc.wantReasonMatch)
 			}
 		})
 	}

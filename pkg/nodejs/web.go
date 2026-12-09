@@ -291,10 +291,10 @@ func workspaceNPMLockVersion(lockPath, relSlash, pkg string) (string, error) {
 // WebStandDownReason returns "" when the Next.js app in appDir can be served by
 // .cloudrun/serve.js, or a short human-readable reason (used verbatim in a
 // build warning) when the web path must stand down: custom server / explicit
-// start, unsupported `next start` flags or env prefixes, no start script but
-// server.js or main, Procfile, GOOGLE_ENTRYPOINT, or (GOOGLE_BUILDABLE set) a
-// root start script that is not absent / standard / an app-only runner. appDir
-// is absolute.
+// start, unsupported `next start` flags or env prefixes, a `prestart` lifecycle
+// script, no start script but server.js or main, Procfile, GOOGLE_ENTRYPOINT,
+// or (GOOGLE_BUILDABLE set) a root `prestart` script or a root start script
+// that is not absent / standard / an app-only runner. appDir is absolute.
 func WebStandDownReason(ctx *gcp.Context, appDir string) (string, error) {
 	rootDir := ctx.ApplicationRoot()
 	buildable := strings.TrimSpace(os.Getenv(env.Buildable))
@@ -350,9 +350,14 @@ func WebStandDownReason(ctx *gcp.Context, appDir string) (string, error) {
 		return "", err
 	}
 
-	var startScript string
+	var prestartScript, startScript string
 	if appPJS != nil && appPJS.Scripts != nil {
+		prestartScript = strings.TrimSpace(appPJS.Scripts["prestart"])
 		startScript = strings.TrimSpace(appPJS.Scripts["start"])
+	}
+
+	if prestartScript != "" {
+		return fmt.Sprintf(`package.json defines a "prestart" script %q`, prestartScript), nil
 	}
 
 	if startScript != "" {
@@ -380,6 +385,9 @@ func WebStandDownReason(ctx *gcp.Context, appDir string) (string, error) {
 			return "", err
 		}
 		if rootPJS != nil && rootPJS.Scripts != nil {
+			if rootPrestart := strings.TrimSpace(rootPJS.Scripts["prestart"]); rootPrestart != "" {
+				return fmt.Sprintf(`root package.json defines a "prestart" script %q`, rootPrestart), nil
+			}
 			rootStart := strings.TrimSpace(rootPJS.Scripts["start"])
 			if rootStart != "" {
 				if ok, _ := validateNextStartScript(rootStart); !ok && !isMonorepoAppRunnerStart(rootStart, buildable, appDir, appPJS) {

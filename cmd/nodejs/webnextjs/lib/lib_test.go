@@ -528,6 +528,32 @@ importers:
 			wantLogSubstring: `Standing down: package.json "start" script "node custom-server.js" runs a custom server`,
 		},
 		{
+			name: "stands_down_on_prestart_script",
+			files: map[string]string{
+				"package.json": `{
+					"scripts": {"build": "next build", "prestart": "prisma migrate deploy", "start": "next start"},
+					"dependencies": {"next": "16.4.0"}
+				}`,
+			},
+			envs:             []string{"GOOGLE_WEB_FRAMEWORKS=true", "X_GOOGLE_RELEASE_TRACK=ALPHA"},
+			wantLogSubstring: `Standing down: package.json defines a "prestart" script "prisma migrate deploy"`,
+		},
+		{
+			name: "stands_down_on_monorepo_root_prestart_script",
+			files: map[string]string{
+				"package.json": `{
+					"scripts": {"prestart": "node scripts/init.js", "start": "turbo run start --filter=web"}
+				}`,
+				"apps/web/package.json": `{
+					"name": "web",
+					"scripts": {"build": "next build", "start": "next start"},
+					"dependencies": {"next": "16.4.0"}
+				}`,
+			},
+			envs:             []string{"GOOGLE_WEB_FRAMEWORKS=true", "X_GOOGLE_RELEASE_TRACK=ALPHA", "GOOGLE_BUILDABLE=apps/web"},
+			wantLogSubstring: `Standing down: root package.json defines a "prestart" script "node scripts/init.js"`,
+		},
+		{
 			name: "stands_down_on_procfile",
 			files: map[string]string{
 				"Procfile": "web: node server.js",

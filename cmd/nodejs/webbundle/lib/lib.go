@@ -193,12 +193,6 @@ func BuildFn(ctx *gcp.Context) error {
 	}
 
 	// STEP 3: Prune.
-	projectModeErr := checkProjectMode(rootDir, schema)
-	if pruneMode != webbundle.PruneModeTrue && projectModeErr != nil && userStartUsesStandalone(appDir) {
-		ctx.Warnf("[webbundle] Unpruned projectRunCommand is unavailable (%v) while package.json start script uses standalone server.js; preserving standalone directory and leaving start command unchanged.", projectModeErr)
-		return nil
-	}
-
 	stats, err := webbundle.Prune(rootDir, schema, pruneMode)
 	if err != nil {
 		ctx.Warnf("[webbundle] Image pruning failed in mode %s (%v); falling back.", pruneMode, err)
@@ -221,24 +215,6 @@ func BuildFn(ctx *gcp.Context) error {
 		}
 	}
 	return nil
-}
-
-func userStartUsesStandalone(appDir string) bool {
-	pkgJSON, err := nodejs.ReadPackageJSONIfExists(appDir)
-	if err != nil || pkgJSON == nil || pkgJSON.Scripts == nil {
-		return false
-	}
-	start := strings.TrimSpace(pkgJSON.Scripts["start"])
-	return strings.Contains(start, "standalone/") && strings.HasSuffix(start, "server.js")
-}
-
-// checkProjectMode returns why the unpruned project-mode start command can't
-// be used, or nil if it can.
-func checkProjectMode(rootDir string, schema *webbundle.BundleSchema) error {
-	if schema.RunConfig.ProjectRunCommand == "" {
-		return errors.New("runConfig.projectRunCommand is not set")
-	}
-	return webbundle.CheckProjectFallbackFiles(rootDir, schema)
 }
 
 func verifyServeScriptIfUsed(rootDir string, schema *webbundle.BundleSchema) error {
@@ -267,7 +243,6 @@ func fallbackToProjectModeIfValid(ctx *gcp.Context, rootDir string, schema *webb
 		ctx.Warnf("[webbundle] Fallback project mode requirements not met (%v); leaving default start command unchanged.", err)
 		return
 	}
-	_, _ = webbundle.Prune(rootDir, schema, webbundle.PruneModeFalse)
 	applyStartCommandAndLabels(ctx, schema.RunConfig.ProjectRunCommand, ServeModeProject)
 }
 
@@ -292,11 +267,11 @@ func logPruneStats(ctx *gcp.Context, stats *webbundle.PruneStats) {
 	case webbundle.PruneModeTrue:
 		ctx.Logf("[webbundle] Pruned workspace (%s=true): removed %d files (%d bytes), kept %d files (%d bytes).", webbundle.EnvWebPrune, stats.RemovedFiles, stats.RemovedBytes, stats.KeptFiles, stats.KeptBytes)
 	case webbundle.PruneModeReportOnly:
-		ctx.Logf("[webbundle] Prune report-only (%s=report-only): would remove %d files (%d bytes) and keep %d files (%d bytes); removed standalone directory.", webbundle.EnvWebPrune, stats.RemovedFiles, stats.RemovedBytes, stats.KeptFiles, stats.KeptBytes)
+		ctx.Logf("[webbundle] Prune report-only (%s=report-only): would remove %d files (%d bytes) and keep %d files (%d bytes); no files removed.", webbundle.EnvWebPrune, stats.RemovedFiles, stats.RemovedBytes, stats.KeptFiles, stats.KeptBytes)
 		if len(stats.UntracedDataFiles) > 0 {
 			ctx.Logf("[webbundle] Untraced data-like files outside standalone trace (%d): %s. If read at runtime via fs, add outputFileTracingIncludes in next.config before setting %s=true.", len(stats.UntracedDataFiles), strings.Join(stats.UntracedDataFiles, ", "), webbundle.EnvWebPrune)
 		}
 	case webbundle.PruneModeFalse:
-		ctx.Logf("[webbundle] Pruning disabled (%s=false); removed standalone directory.", webbundle.EnvWebPrune)
+		ctx.Logf("[webbundle] Pruning disabled (%s=false); no files removed.", webbundle.EnvWebPrune)
 	}
 }
