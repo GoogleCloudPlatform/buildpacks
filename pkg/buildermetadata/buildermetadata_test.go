@@ -102,3 +102,32 @@ func TestBuilderMetadataMarshalJSON(t *testing.T) {
 		})
 	}
 }
+
+func TestRecordLockFile(t *testing.T) {
+	testCases := []struct {
+		name     string
+		lockFile string
+		want     MetadataValue
+	}{
+		{
+			name:     "lockfile",
+			lockFile: "uv.lock",
+			want:     "uv.lock",
+		},
+		{
+			name:     "no lockfile",
+			lockFile: "",
+			want:     NoLockFile,
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			Reset()
+			t.Cleanup(Reset)
+			RecordLockFile(tc.lockFile)
+			if got := GlobalBuilderMetadata().GetValue(LockFile); got != tc.want {
+				t.Errorf("RecordLockFile(%q) set LockFile = %q, want %q", tc.lockFile, got, tc.want)
+			}
+		})
+	}
+}

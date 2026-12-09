@@ -40,6 +40,7 @@ go_library(
         "//pkg/nodejs:__subpackages__",
     ],
     deps = [
+        "//pkg/buildermetadata",
         "//pkg/buildermetrics",
         "//pkg/cache",
         "//pkg/env",
@@ -92,6 +93,8 @@ go_test(
         "//security/safeopen",
         "//internal/mockprocess",
         "//internal/testserver",
+        "//pkg/buildermetadata",
+        "//pkg/buildermetrics",
         "//pkg/env",
         "//pkg/firebase/apphostingschema",
         "//pkg/gcpbuildpack",

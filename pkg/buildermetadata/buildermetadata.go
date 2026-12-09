@@ -60,6 +60,7 @@ const (
 	PackageManager   MetadataID = "8"  // The package manager used in the build.
 	ConfigFile       MetadataID = "9"  // The config file used in the build (requirements.txt, pyproject.toml).
 	LayerCacheStatus MetadataID = "10" // The layer cache status ("hit", "miss", "cold").
+	LockFile         MetadataID = "11" // The dependency lockfile the build used (package-lock.json, uv.lock), or "none".
 )
 
 // MetadataIDNames is a lookup map from MetadataID to its name.
@@ -74,6 +75,21 @@ var MetadataIDNames = map[MetadataID]string{
 	PackageManager:   "PackageManager",
 	ConfigFile:       "ConfigFile",
 	LayerCacheStatus: "LayerCacheStatus",
+	LockFile:         "LockFile",
+}
+
+// NoLockFile is the LockFile value when the app has no committed lockfile and the buildpack
+// generates one.
+const NoLockFile MetadataValue = "none"
+
+// RecordLockFile sets the LockFile metadata to name, the dependency lockfile the build used
+// (e.g. "package-lock.json"), or to NoLockFile if name is empty.
+func RecordLockFile(name string) {
+	value := NoLockFile
+	if name != "" {
+		value = MetadataValue(name)
+	}
+	GlobalBuilderMetadata().SetValue(LockFile, value)
 }
 
 // GetValue returns the Metadata value with MetadataID id, or creates it if it doesn't exist.

@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/GoogleCloudPlatform/buildpacks/pkg/buildermetadata"
 	"github.com/GoogleCloudPlatform/buildpacks/pkg/buildermetrics"
 	"github.com/GoogleCloudPlatform/buildpacks/pkg/env"
 	gcp "github.com/GoogleCloudPlatform/buildpacks/pkg/gcpbuildpack"
@@ -100,6 +101,8 @@ func RequestedNPMVersion(pjs *PackageJSON) (string, error) {
 }
 
 // EnsureLockfile returns the name of the lockfile, generating a package-lock.json if necessary.
+// It records the lockfile the app committed, or none, in the LockFile builder metadata and the
+// lockfile_present or lockfile_missing counter.
 func EnsureLockfile(ctx *gcp.Context) (string, error) {
 	npmShrinkwrapExists, err := ctx.FileExists(NPMShrinkwrap)
 	if err != nil {
@@ -107,13 +110,17 @@ func EnsureLockfile(ctx *gcp.Context) (string, error) {
 	}
 	// npm prefers npm-shrinkwrap.json, see https://docs.npmjs.com/cli/shrinkwrap.
 	if npmShrinkwrapExists {
+		recordLockfileUsage(NPMShrinkwrap)
 		return NPMShrinkwrap, nil
 	}
 	pkgLockExists, err := ctx.FileExists(PackageLock)
 	if err != nil {
 		return "", err
 	}
-	if !pkgLockExists {
+	if pkgLockExists {
+		recordLockfileUsage(PackageLock)
+	} else {
+		recordLockfileUsage("")
 		ctx.Logf("Generating %s.", PackageLock)
 		ctx.Warnf("*** Improve build performance by generating and committing %s.", PackageLock)
 		if _, err := ctx.Exec([]string{"npm", "install", "--package-lock-only", "--quiet"}, gcp.WithUserAttribution); err != nil {
@@ -121,6 +128,16 @@ func EnsureLockfile(ctx *gcp.Context) (string, error) {
 		}
 	}
 	return PackageLock, nil
+}
+
+// recordLockfileUsage records the lockfile the app committed, or an empty name if it has none.
+func recordLockfileUsage(lockfile string) {
+	buildermetadata.RecordLockFile(lockfile)
+	counterID := buildermetrics.LockfileMissingCounterID
+	if lockfile != "" {
+		counterID = buildermetrics.LockfilePresentCounterID
+	}
+	buildermetrics.GlobalBuilderMetrics().GetCounter(counterID).Increment(1)
 }
 
 // NPMInstallCommand returns the correct install command based on the version of Node.js. By default

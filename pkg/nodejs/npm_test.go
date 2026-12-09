@@ -22,6 +22,8 @@ import (
 	"testing"
 
 	"google3/security/safeopen/safeopen"
+	"github.com/GoogleCloudPlatform/buildpacks/pkg/buildermetadata"
+	"github.com/GoogleCloudPlatform/buildpacks/pkg/buildermetrics"
 	"github.com/GoogleCloudPlatform/buildpacks/pkg/env"
 	"github.com/GoogleCloudPlatform/buildpacks/pkg/gcpbuildpack"
 	"github.com/google/go-cmp/cmp"
@@ -63,6 +65,85 @@ func TestRequestedNPMVersion(t *testing.T) {
 			}
 			if got != tc.want {
 				t.Errorf("RequestedNPMVersion(%q) = %q, want %q", dir, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestEnsureLockfile(t *testing.T) {
+	testCases := []struct {
+		name         string
+		files        []string
+		want         string
+		wantGenerate bool
+		wantLockFile buildermetadata.MetadataValue
+		wantPresent  int64
+		wantMissing  int64
+	}{
+		{
+			name:         "package-lock.json",
+			files:        []string{"package.json", PackageLock},
+			want:         PackageLock,
+			wantLockFile: "package-lock.json",
+			wantPresent:  1,
+		},
+		{
+			name:         "shrinkwrap takes precedence over package-lock.json",
+			files:        []string{"package.json", PackageLock, NPMShrinkwrap},
+			want:         NPMShrinkwrap,
+			wantLockFile: "npm-shrinkwrap.json",
+			wantPresent:  1,
+		},
+		{
+			name:         "no lockfile generates package-lock.json",
+			files:        []string{"package.json"},
+			want:         PackageLock,
+			wantGenerate: true,
+			wantLockFile: buildermetadata.NoLockFile,
+			wantMissing:  1,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			buildermetrics.Reset()
+			buildermetadata.Reset()
+			t.Cleanup(buildermetrics.Reset)
+			t.Cleanup(buildermetadata.Reset)
+			t.Chdir(t.TempDir())
+			for _, f := range tc.files {
+				if err := os.WriteFile(f, []byte("{}"), 0644); err != nil {
+					t.Fatalf("writing %s: %v", f, err)
+				}
+			}
+			generated := false
+			mockExec := func(cmd string, args ...string) *exec.Cmd {
+				if cmd == "npm" && len(args) > 1 && args[0] == "install" && args[1] == "--package-lock-only" {
+					generated = true
+				}
+				return exec.Command("true")
+			}
+			ctx := gcpbuildpack.NewContext(gcpbuildpack.WithExecCmd(mockExec))
+
+			got, err := EnsureLockfile(ctx)
+			if err != nil {
+				t.Fatalf("EnsureLockfile() failed: %v", err)
+			}
+
+			if got != tc.want {
+				t.Errorf("EnsureLockfile() = %q, want %q", got, tc.want)
+			}
+			if generated != tc.wantGenerate {
+				t.Errorf("EnsureLockfile() ran npm install --package-lock-only = %t, want %t", generated, tc.wantGenerate)
+			}
+			if got := buildermetadata.GlobalBuilderMetadata().GetValue(buildermetadata.LockFile); got != tc.wantLockFile {
+				t.Errorf("LockFile metadata = %q, want %q", got, tc.wantLockFile)
+			}
+			if got := buildermetrics.GlobalBuilderMetrics().GetCounter(buildermetrics.LockfilePresentCounterID).Value(); got != tc.wantPresent {
+				t.Errorf("lockfile_present counter = %d, want %d", got, tc.wantPresent)
+			}
+			if got := buildermetrics.GlobalBuilderMetrics().GetCounter(buildermetrics.LockfileMissingCounterID).Value(); got != tc.wantMissing {
+				t.Errorf("lockfile_missing counter = %d, want %d", got, tc.wantMissing)
 			}
 		})
 	}

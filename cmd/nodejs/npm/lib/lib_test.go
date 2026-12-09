@@ -20,6 +20,7 @@ import (
 
 	bpt "github.com/GoogleCloudPlatform/buildpacks/internal/buildpacktest"
 	"github.com/GoogleCloudPlatform/buildpacks/internal/mockprocess"
+	"github.com/GoogleCloudPlatform/buildpacks/pkg/buildermetadata"
 	"github.com/GoogleCloudPlatform/buildpacks/pkg/nodejs"
 )
 
@@ -64,6 +65,7 @@ func TestBuild(t *testing.T) {
 		wantCommands      []string
 		doNotWantCommands []string
 		files             map[string]string
+		wantLockFile      buildermetadata.MetadataValue // not checked if empty
 	}{
 		{
 			name: "package-lock.json",
@@ -74,6 +76,18 @@ func TestBuild(t *testing.T) {
 			wantCommands: []string{
 				"npm install.*NODE_ENV=production",
 			},
+			wantLockFile: "package-lock.json",
+		},
+		{
+			name: "npm-shrinkwrap.json",
+			app:  "npm_shrinkwrap",
+			mocks: []*mockprocess.Mock{
+				mockprocess.New(`^npm --version$`, mockprocess.WithStdout("0.0.0")),
+			},
+			doNotWantCommands: []string{
+				"npm install --package-lock-only",
+			},
+			wantLockFile: "npm-shrinkwrap.json",
 		},
 		{
 			name: "respect user NODE_ENV",
@@ -185,6 +199,12 @@ func TestBuild(t *testing.T) {
 			for _, cmd := range tc.doNotWantCommands {
 				if result.CommandExecuted(cmd) {
 					t.Errorf("expected command %q not to be executed, but it was, build output: %s", cmd, result.Output)
+				}
+			}
+
+			if tc.wantLockFile != "" {
+				if got := result.MetadataAdded()[buildermetadata.LockFile]; got != tc.wantLockFile {
+					t.Errorf("LockFile metadata = %q, want %q", got, tc.wantLockFile)
 				}
 			}
 		})

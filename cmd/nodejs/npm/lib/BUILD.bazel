@@ -39,6 +39,7 @@ go_test(
     deps = [
         "//internal/buildpacktest",
         "//internal/mockprocess",
+        "//pkg/buildermetadata",
         "//pkg/nodejs",
     ],
 )

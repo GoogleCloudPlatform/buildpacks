@@ -56,6 +56,8 @@ const (
 	LayerCacheHitCounterID                MetricID = "24"
 	LayerCacheMissCounterID               MetricID = "25"
 	LayerCacheColdCounterID               MetricID = "26"
+	LockfilePresentCounterID              MetricID = "27"
+	LockfileMissingCounterID              MetricID = "28"
 )
 
 var (
@@ -189,6 +191,16 @@ var (
 			LayerCacheColdCounterID,
 			"layer_cache_cold",
 			"The number of times a dependency layer was evaluated on a cold build i.e. first ever build for that app image in that region",
+		),
+		LockfilePresentCounterID: newDescriptor(
+			LockfilePresentCounterID,
+			"lockfile_present",
+			"The number of builds where the app committed a dependency lockfile (e.g. package-lock.json)",
+		),
+		LockfileMissingCounterID: newDescriptor(
+			LockfileMissingCounterID,
+			"lockfile_missing",
+			"The number of builds where the app has no dependency lockfile and the buildpack generates one",
 		),
 	}
 )
