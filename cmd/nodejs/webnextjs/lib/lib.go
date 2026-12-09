@@ -39,6 +39,12 @@ const (
 	// prereleases such as 16.5.0-canary.1, as the adapter's own version check
 	// does. 16.3.5 and 17.0.0 prereleases stay outside the range.
 	supportedNextVersions = ">=16.3.5 <17.0.0-0"
+	// customVersion is recorded in build metadata in place of a Next.js or
+	// adapter version that is not a bounded semver version, range, or dist-tag.
+	customVersion = "custom"
+	// maxRecordedVersionLen bounds the length of version specs recorded in build
+	// metadata so an untrusted spec cannot bloat or drop BuilderOutput.
+	maxRecordedVersionLen = 128
 )
 
 var (
@@ -52,6 +58,7 @@ var (
 		"next.config.mts",
 	}
 	semverTokenRegex = regexp.MustCompile(`(\d+)(?:\.(\d+|x|X|\*))?(?:\.(\d+|x|X|\*))?(?:-([0-9A-Za-z.-]+))?`)
+	distTagRegex     = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9._-]{0,63}$`)
 )
 
 // DetectFn detects whether the application is a Next.js project eligible for
@@ -105,8 +112,15 @@ func DetectFn(ctx *gcp.Context) (gcp.DetectResult, error) {
 // BuildFn validates stand-down conditions, installs
 // @google-cloud/adapter-nextjs in a build-only layer, and configures
 // build-time environment variables for Next.js adapter integration.
+//
+// Framework metadata is recorded before the stand-down checks so that a
+// stood-down build is still identifiable as Next.js, while adapter metadata is
+// recorded only when the adapter is active.
 func BuildFn(ctx *gcp.Context) error {
 	rootDir := ctx.ApplicationRoot()
+	metadata := buildermetadata.GlobalBuilderMetadata()
+
+	metadata.SetValue(buildermetadata.FrameworkName, "nextjs")
 
 	// Remove any stale or accidentally committed /workspace/.cloudrun
 	// directory before build.
@@ -137,6 +151,10 @@ func BuildFn(ctx *gcp.Context) error {
 			return err
 		}
 	}
+	nextVer, recordedNextVer := resolveNextVersion(ctx, appDir, rootDir, appPJS, rootPJS)
+	if recordedNextVer != "" {
+		metadata.SetValue(buildermetadata.FrameworkVersion, buildermetadata.MetadataValue(recordedNextVer))
+	}
 
 	// Stand-down 2: @apphosting/adapter-nextjs present in dependencies or
 	// devDependencies.
@@ -146,7 +164,6 @@ func BuildFn(ctx *gcp.Context) error {
 	}
 
 	// Stand-down 3: Next.js version outside >= 16.3.5 and < 17.0.0.
-	nextVer := resolveNextVersion(ctx, appDir, rootDir, appPJS, rootPJS)
 	if nextVer != "" {
 		// A version that doesn't parse, such as a "canary" dist-tag, isn't a
 		// stand-down: the adapter checks the installed Next.js version again
@@ -190,12 +207,8 @@ func BuildFn(ctx *gcp.Context) error {
 
 	configureAdapterLayerEnv(adapterLayer, rootDir)
 
-	buildermetadata.GlobalBuilderMetadata().SetValue(buildermetadata.FrameworkName, "nextjs")
-	if nextVer != "" {
-		buildermetadata.GlobalBuilderMetadata().SetValue(buildermetadata.FrameworkVersion, buildermetadata.MetadataValue(nextVer))
-	}
-	buildermetadata.GlobalBuilderMetadata().SetValue(buildermetadata.AdapterName, adapterPackageName)
-	buildermetadata.GlobalBuilderMetadata().SetValue(buildermetadata.AdapterVersion, buildermetadata.MetadataValue(recordedAdapterVersion))
+	metadata.SetValue(buildermetadata.AdapterName, adapterPackageName)
+	metadata.SetValue(buildermetadata.AdapterVersion, buildermetadata.MetadataValue(recordedAdapterVersion))
 
 	return nil
 }
@@ -247,13 +260,18 @@ func packageDependencySpec(pjs *nodejs.PackageJSON, pkg string) string {
 	return strings.TrimSpace(pjs.DevDependencies[pkg])
 }
 
-func resolveNextVersion(ctx *gcp.Context, appDir, rootDir string, appPJS, rootPJS *nodejs.PackageJSON) string {
+// resolveNextVersion returns the Next.js version to check against
+// supportedNextVersions and the version to record in build metadata. They
+// differ when a spec does not pass the metadata allowlist (such as a local
+// path, tarball, URL, or oversized string): the range check still reads a
+// version out of the spec, as it always has, while recorded is customVersion.
+func resolveNextVersion(ctx *gcp.Context, appDir, rootDir string, appPJS, rootPJS *nodejs.PackageJSON) (version, recorded string) {
 	dirs := []string{appDir}
 	if filepath.Clean(appDir) != filepath.Clean(rootDir) {
 		dirs = append(dirs, rootDir)
 		if ver, err := nodejs.WorkspaceLockfileVersion(rootDir, appDir, "next"); err == nil && ver != "" { // if NO error
 			if _, err := semver.NewVersion(ver); err == nil { // if NO error
-				return ver
+				return ver, recordedVersionSpec(ver)
 			}
 		}
 	}
@@ -269,7 +287,7 @@ func resolveNextVersion(ctx *gcp.Context, appDir, rootDir string, appPJS, rootPJ
 			continue
 		}
 		if _, err := semver.NewVersion(ver); err == nil { // if NO error
-			return ver
+			return ver, recordedVersionSpec(ver)
 		}
 	}
 
@@ -279,9 +297,16 @@ func resolveNextVersion(ctx *gcp.Context, appDir, rootDir string, appPJS, rootPJ
 		rawSpec = packageDependencySpec(rootPJS, "next")
 	}
 	if rawSpec == "" {
-		return ""
+		return "", ""
 	}
-	return lowestVersionFromRange(rawSpec)
+	version = lowestVersionFromRange(rawSpec)
+	if isSafeSemverSpec(rawSpec) {
+		return version, recordedVersionSpec(version)
+	}
+	if isSafeDistTag(rawSpec) {
+		return version, rawSpec
+	}
+	return version, customVersion
 }
 
 // lowestVersionFromRange extracts the lowest semver version from a
@@ -345,22 +370,86 @@ func normalizeRangePart(part string) string {
 	return part
 }
 
+// resolveAdapterSpec returns the npm install spec of the adapter and the
+// adapter version to record in build metadata.
 func resolveAdapterSpec() (spec, version string) {
 	raw := strings.TrimSpace(os.Getenv(nodejs.EnvNextJSAdapterVersion))
 	if raw == "" {
 		raw = defaultAdapterVersion
 	}
+	spec = adapterPackageName + "@" + raw
 	if isLocalTarballOrFileSpec(raw) || strings.HasPrefix(raw, adapterPackageName+"@") {
-		return raw, raw
+		spec = raw
 	}
-	return adapterPackageName + "@" + raw, raw
+	version = recordedVersionSpec(strings.TrimPrefix(raw, adapterPackageName+"@"))
+	return spec, version
+}
+
+// recordedVersionSpec returns spec if it passes the metadata allowlist, or
+// customVersion otherwise.
+func recordedVersionSpec(spec string) string {
+	if !isSafeRecordedVersionSpec(spec) {
+		return customVersion
+	}
+	return spec
+}
+
+// isSafeRecordedVersionSpec reports whether spec is a non-empty, bounded
+// semver version, semver range, or dist-tag that is safe to record in build
+// metadata. All other specs (local paths, tarballs, URLs, empty strings,
+// control characters, or oversized values) are replaced with customVersion.
+func isSafeRecordedVersionSpec(spec string) bool {
+	return isSafeSemverSpec(spec) || isSafeDistTag(spec)
+}
+
+func isSafeSemverSpec(spec string) bool {
+	if !isBoundedPrintableASCII(spec) || hasTarballSuffix(spec) {
+		return false
+	}
+	if _, err := semver.NewVersion(spec); err == nil { // if NO error
+		return true
+	}
+	_, err := semver.NewConstraint(spec)
+	return err == nil
+}
+
+func isSafeDistTag(spec string) bool {
+	if !isBoundedPrintableASCII(spec) || hasTarballSuffix(spec) {
+		return false
+	}
+	return distTagRegex.MatchString(spec)
+}
+
+func isBoundedPrintableASCII(s string) bool {
+	if s == "" || len(s) > maxRecordedVersionLen || strings.TrimSpace(s) != s {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] >= 0x7f {
+			return false
+		}
+	}
+	return true
 }
 
 func isLocalTarballOrFileSpec(s string) bool {
 	return strings.HasPrefix(s, "/") ||
 		strings.HasPrefix(s, "./") ||
 		strings.HasPrefix(s, "../") ||
-		strings.HasPrefix(s, "file:") ||
-		strings.HasSuffix(s, ".tgz") ||
-		strings.HasSuffix(s, ".tar.gz")
+		hasPrefixFold(s, "file:") ||
+		hasTarballSuffix(s)
+}
+
+func hasTarballSuffix(s string) bool {
+	return hasSuffixFold(s, ".tgz") ||
+		hasSuffixFold(s, ".tar.gz") ||
+		hasSuffixFold(s, ".tar")
+}
+
+func hasPrefixFold(s, prefix string) bool {
+	return len(s) >= len(prefix) && strings.EqualFold(s[:len(prefix)], prefix)
+}
+
+func hasSuffixFold(s, suffix string) bool {
+	return len(s) >= len(suffix) && strings.EqualFold(s[len(s)-len(suffix):], suffix)
 }

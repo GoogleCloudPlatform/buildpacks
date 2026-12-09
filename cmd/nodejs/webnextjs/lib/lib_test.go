@@ -27,6 +27,7 @@ import (
 	bmd "github.com/GoogleCloudPlatform/buildpacks/pkg/buildermetadata"
 	gcp "github.com/GoogleCloudPlatform/buildpacks/pkg/gcpbuildpack"
 	"github.com/GoogleCloudPlatform/buildpacks/pkg/nodejs"
+	"github.com/google/go-cmp/cmp"
 	"github.com/buildpacks/libcnb/v2"
 )
 
@@ -276,7 +277,7 @@ func TestBuild(t *testing.T) {
 				bmd.FrameworkName:    "nextjs",
 				bmd.FrameworkVersion: "16.4.3",
 				bmd.AdapterName:      "@google-cloud/adapter-nextjs",
-				bmd.AdapterVersion:   "/tmp/google-cloud-adapter-nextjs-0.1.0.tgz",
+				bmd.AdapterVersion:   "custom",
 			},
 		},
 		{
@@ -839,6 +840,292 @@ func TestBuildableSymlinkAndTraversalContainment(t *testing.T) {
 			}
 			if !strings.Contains(logBuf.String(), "[webnextjs] Standing down:") {
 				t.Errorf("%s: BuildFn() logs = %q, want stand-down warning", tc.name, logBuf.String())
+			}
+		})
+	}
+}
+
+func TestBuildMetadata(t *testing.T) {
+	const nextApp = `{"scripts": {"start": "next start"}, "dependencies": {"next": "16.4.0"}}`
+	nextMetadata := map[bmd.MetadataID]bmd.MetadataValue{bmd.FrameworkName: "nextjs", bmd.FrameworkVersion: "16.4.0"}
+	activeMetadata := func(fwVer, adapterVer bmd.MetadataValue) map[bmd.MetadataID]bmd.MetadataValue {
+		return map[bmd.MetadataID]bmd.MetadataValue{
+			bmd.FrameworkName:    "nextjs",
+			bmd.FrameworkVersion: fwVer,
+			bmd.AdapterName:      "@google-cloud/adapter-nextjs",
+			bmd.AdapterVersion:   adapterVer,
+		}
+	}
+
+	testCases := []struct {
+		name  string
+		files map[string]string
+		envs  map[string]string
+		// userNPMRC creates ~/.npmrc, which makes ar.GenerateNPMConfig return
+		// before it reads the app's .npmrc.
+		userNPMRC       bool
+		installExitCode int
+		wantMetadata    map[bmd.MetadataID]bmd.MetadataValue
+	}{
+		{
+			name:         "adapter_active",
+			files:        map[string]string{"package.json": nextApp},
+			envs:         map[string]string{"GOOGLE_NEXTJS_ADAPTER_VERSION": "@google-cloud/adapter-nextjs@0.2.0"},
+			wantMetadata: activeMetadata("16.4.0", "0.2.0"),
+		},
+		{
+			// Forks installed from git have no version to record, and their
+			// URLs must not be recorded.
+			name:         "adapter_active_with_next_and_adapter_from_git",
+			files:        map[string]string{"package.json": `{"dependencies": {"next": "git+https://example.com/fork/next.git"}}`},
+			envs:         map[string]string{"GOOGLE_NEXTJS_ADAPTER_VERSION": "git+https://example.com/fork/adapter.git"},
+			wantMetadata: activeMetadata("custom", "custom"),
+		},
+		{
+			name:  "function_target",
+			files: map[string]string{"package.json": nextApp},
+			envs:  map[string]string{"GOOGLE_FUNCTION_TARGET": "myFunc"},
+			// The function target check runs before package.json is read.
+			wantMetadata: map[bmd.MetadataID]bmd.MetadataValue{bmd.FrameworkName: "nextjs"},
+		},
+		{
+			name:         "custom_start_script",
+			files:        map[string]string{"package.json": `{"scripts": {"start": "node server.js"}, "dependencies": {"next": "16.4.0"}}`},
+			wantMetadata: nextMetadata,
+		},
+		{
+			name:         "legacy_adapter",
+			files:        map[string]string{"package.json": `{"dependencies": {"next": "16.4.0", "@apphosting/adapter-nextjs": "14.0.0"}}`},
+			wantMetadata: nextMetadata,
+		},
+		{
+			name:         "unsupported_next_version",
+			files:        map[string]string{"package.json": `{"dependencies": {"next": "15.2.0"}}`},
+			wantMetadata: map[bmd.MetadataID]bmd.MetadataValue{bmd.FrameworkName: "nextjs", bmd.FrameworkVersion: "15.2.0"},
+		},
+		{
+			// The range check takes the 2 in the fork's name for a version, as
+			// it always has. That must not be recorded as the version.
+			name:         "next_fork_with_a_digit_in_its_name",
+			files:        map[string]string{"package.json": `{"dependencies": {"next": "github:acme/next-2"}}`},
+			wantMetadata: map[bmd.MetadataID]bmd.MetadataValue{bmd.FrameworkName: "nextjs", bmd.FrameworkVersion: "custom"},
+		},
+		{
+			// An app .npmrc that can't be read fails credential generation.
+			name:         "artifact_registry_credentials_fail",
+			files:        map[string]string{"package.json": nextApp, ".npmrc/unreadable": "dir"},
+			wantMetadata: nextMetadata,
+		},
+		{
+			name:         "npmrc_copy_fails",
+			files:        map[string]string{"package.json": nextApp, ".npmrc/unreadable": "dir"},
+			userNPMRC:    true,
+			wantMetadata: nextMetadata,
+		},
+		{
+			name:            "npm_install_fails",
+			files:           map[string]string{"package.json": nextApp},
+			installExitCode: 1,
+			wantMetadata:    nextMetadata,
+		},
+		{
+			name:         "adapter_trailing_at_records_custom",
+			files:        map[string]string{"package.json": nextApp},
+			envs:         map[string]string{"GOOGLE_NEXTJS_ADAPTER_VERSION": "@google-cloud/adapter-nextjs@"},
+			wantMetadata: activeMetadata("16.4.0", "custom"),
+		},
+		{
+			name:         "adapter_and_next_dist_tags",
+			files:        map[string]string{"package.json": `{"dependencies": {"next": "canary"}}`},
+			envs:         map[string]string{"GOOGLE_NEXTJS_ADAPTER_VERSION": "latest"},
+			wantMetadata: activeMetadata("canary", "latest"),
+		},
+		{
+			name:         "next_dist_tag_with_digit_preserves_tag",
+			files:        map[string]string{"package.json": `{"dependencies": {"next": "beta-1"}}`},
+			wantMetadata: map[bmd.MetadataID]bmd.MetadataValue{bmd.FrameworkName: "nextjs", bmd.FrameworkVersion: "beta-1"},
+		},
+		{
+			name:         "next_semver_range_records_lowest_version",
+			files:        map[string]string{"package.json": `{"dependencies": {"next": "^16.3.5"}}`},
+			wantMetadata: activeMetadata("16.3.5", "0.1.0"),
+		},
+		{
+			name:         "next_tar_and_uppercase_tgz_specs_record_custom",
+			files:        map[string]string{"package.json": `{"dependencies": {"next": "next.tar"}}`},
+			envs:         map[string]string{"GOOGLE_NEXTJS_ADAPTER_VERSION": "adapter.TGZ"},
+			wantMetadata: activeMetadata("custom", "custom"),
+		},
+		{
+			name:         "next_windows_path_and_uppercase_tar_gz_record_custom",
+			files:        map[string]string{"package.json": `{"dependencies": {"next": "..\\private\\next"}}`},
+			envs:         map[string]string{"GOOGLE_NEXTJS_ADAPTER_VERSION": "adapter.TAR.GZ"},
+			wantMetadata: activeMetadata("custom", "custom"),
+		},
+		{
+			name:         "next_dot_prefixed_local_dir_records_custom",
+			files:        map[string]string{"package.json": `{"dependencies": {"next": ".local-next"}}`},
+			envs:         map[string]string{"GOOGLE_NEXTJS_ADAPTER_VERSION": ".local-adapter"},
+			wantMetadata: activeMetadata("custom", "custom"),
+		},
+		{
+			name:         "oversized_package_json_spec_records_custom",
+			files:        map[string]string{"package.json": `{"dependencies": {"next": "` + strings.Repeat("a", 50000) + `"}}`},
+			wantMetadata: activeMetadata("custom", "0.1.0"),
+		},
+		{
+			name: "oversized_lockfile_semver_records_custom",
+			files: map[string]string{
+				"package.json":      `{"dependencies": {"next": "^16.4.0"}}`,
+				"package-lock.json": `{"packages": {"node_modules/next": {"version": "16.4.3-` + strings.Repeat("a", 125) + `"}}}`,
+			},
+			wantMetadata: activeMetadata("custom", "0.1.0"),
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			bmd.Reset()
+			t.Cleanup(bmd.Reset)
+
+			appDir, bpDir, homeDir := t.TempDir(), t.TempDir(), t.TempDir()
+			for name, content := range tc.files {
+				path := filepath.Join(appDir, name)
+				if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.userNPMRC {
+				if err := os.WriteFile(filepath.Join(homeDir, ".npmrc"), nil, 0644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Setenv("HOME", homeDir)
+			for k, v := range tc.envs {
+				t.Setenv(k, v)
+			}
+			eCmd, err := mockprocess.NewExecCmd(mockprocess.New("npm install --prefix web_nextjs_adapter .*", mockprocess.WithExitCode(tc.installExitCode)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			// The adapter layer path is relative to the working directory.
+			origWd, err := os.Getwd()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chdir(bpDir); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chdir(origWd) })
+
+			ctx := gcp.NewContext(gcp.WithApplicationRoot(appDir), gcp.WithBuildpackRoot(bpDir), gcp.WithExecCmd(eCmd))
+			if err := BuildFn(ctx); err != nil {
+				t.Fatalf("BuildFn(%q) failed: %v", tc.name, err)
+			}
+
+			gotMetadata := make(map[bmd.MetadataID]bmd.MetadataValue)
+			bmd.GlobalBuilderMetadata().ForEachValue(func(id bmd.MetadataID, v bmd.MetadataValue) {
+				gotMetadata[id] = v
+			})
+			if diff := cmp.Diff(tc.wantMetadata, gotMetadata); diff != "" {
+				t.Errorf("BuildFn(%q) metadata diff (-want +got):\n%s", tc.name, diff)
+			}
+		})
+	}
+}
+
+func TestIsSafeRecordedVersionSpec(t *testing.T) {
+	testCases := []struct {
+		name string
+		spec string
+		want bool
+	}{
+		{name: "exact_semver", spec: "16.3.5", want: true},
+		{name: "exact_adapter_semver", spec: "0.1.0", want: true},
+		{name: "exact_prerelease_semver", spec: "0.1.0-rc.1", want: true},
+		{name: "caret_range", spec: "^16.3.5", want: true},
+		{name: "tilde_range", spec: "~16.3.5", want: true},
+		{name: "compound_range_short_upper", spec: ">=16.3.5 <17", want: true},
+		{name: "compound_range", spec: ">=16.3.5 <17.0.0", want: true},
+		{name: "x_range", spec: "16.x", want: true},
+		{name: "caret_x_range", spec: "^16.x", want: true},
+		{name: "hyphen_range", spec: "16.3.5 - 16.4.0", want: true},
+		{name: "dist_tag_latest", spec: "latest", want: true},
+		{name: "dist_tag_canary", spec: "canary", want: true},
+		{name: "dist_tag_beta_1", spec: "beta-1", want: true},
+		{name: "dist_tag_next_16", spec: "next-16", want: true},
+		{name: "dist_tag_rc", spec: "rc", want: true},
+		{name: "dist_tag_max_len", spec: strings.Repeat("a", 64), want: true},
+		{name: "empty", spec: "", want: false},
+		{name: "whitespace_only", spec: "   ", want: false},
+		{name: "leading_space", spec: " 16.3.5", want: false},
+		{name: "newline_in_constraint", spec: ">=16.3.5\n<17.0.0", want: false},
+		{name: "tar_suffix", spec: "next.tar", want: false},
+		{name: "uppercase_tar_suffix", spec: "next.TAR", want: false},
+		{name: "lowercase_tgz_suffix", spec: "next.tgz", want: false},
+		{name: "uppercase_tgz_suffix", spec: "next.TGZ", want: false},
+		{name: "lowercase_tar_gz_suffix", spec: "next.tar.gz", want: false},
+		{name: "uppercase_tar_gz_suffix", spec: "next.TAR.GZ", want: false},
+		{name: "semver_with_tgz_suffix", spec: "16.3.5-local.tgz", want: false},
+		{name: "windows_relative_path", spec: `..\private\next`, want: false},
+		{name: "dot_prefixed_local_dir", spec: ".local-next", want: false},
+		{name: "relative_unix_path", spec: "./local-next", want: false},
+		{name: "parent_unix_path", spec: "../local-next", want: false},
+		{name: "absolute_unix_path", spec: "/tmp/next", want: false},
+		{name: "file_protocol", spec: "file:../next", want: false},
+		{name: "git_url", spec: "git+https://example.com/fork/next.git", want: false},
+		{name: "github_shorthand_protocol", spec: "github:acme/next-2", want: false},
+		{name: "github_repo_shorthand", spec: "acme/next", want: false},
+		{name: "http_url", spec: "https://example.com/next.tgz", want: false},
+		{name: "dist_tag_over_64_bytes", spec: strings.Repeat("a", 65), want: false},
+		{name: "semver_over_128_bytes", spec: "16.3.5-" + strings.Repeat("a", 122), want: false},
+		{name: "oversized_50k_bytes", spec: strings.Repeat("a", 50000), want: false},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := isSafeRecordedVersionSpec(tc.spec); got != tc.want {
+				t.Errorf("isSafeRecordedVersionSpec(%q) = %v, want %v", tc.spec, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestResolveAdapterSpec(t *testing.T) {
+	testCases := []struct {
+		name        string
+		envVal      string
+		wantSpec    string
+		wantVersion string
+	}{
+		{name: "default", wantSpec: "@google-cloud/adapter-nextjs@0.1.0", wantVersion: "0.1.0"},
+		{name: "exact_semver", envVal: "0.2.0", wantSpec: "@google-cloud/adapter-nextjs@0.2.0", wantVersion: "0.2.0"},
+		{name: "prefixed_exact_semver", envVal: "@google-cloud/adapter-nextjs@0.2.0", wantSpec: "@google-cloud/adapter-nextjs@0.2.0", wantVersion: "0.2.0"},
+		{name: "prefixed_empty_version", envVal: "@google-cloud/adapter-nextjs@", wantSpec: "@google-cloud/adapter-nextjs@", wantVersion: "custom"},
+		{name: "dist_tag_latest", envVal: "latest", wantSpec: "@google-cloud/adapter-nextjs@latest", wantVersion: "latest"},
+		{name: "dist_tag_beta_1", envVal: "beta-1", wantSpec: "@google-cloud/adapter-nextjs@beta-1", wantVersion: "beta-1"},
+		{name: "semver_range", envVal: "^0.1.0", wantSpec: "@google-cloud/adapter-nextjs@^0.1.0", wantVersion: "^0.1.0"},
+		{name: "tar_file", envVal: "adapter.tar", wantSpec: "adapter.tar", wantVersion: "custom"},
+		{name: "uppercase_tgz_file", envVal: "adapter.TGZ", wantSpec: "adapter.TGZ", wantVersion: "custom"},
+		{name: "uppercase_tar_gz_file", envVal: "adapter.TAR.GZ", wantSpec: "adapter.TAR.GZ", wantVersion: "custom"},
+		{name: "uppercase_file_protocol", envVal: "FILE:../adapter", wantSpec: "FILE:../adapter", wantVersion: "custom"},
+		{name: "windows_relative_path", envVal: `..\private\adapter`, wantSpec: `@google-cloud/adapter-nextjs@..\private\adapter`, wantVersion: "custom"},
+		{name: "dot_prefixed_local_dir", envVal: ".local-adapter", wantSpec: "@google-cloud/adapter-nextjs@.local-adapter", wantVersion: "custom"},
+		{name: "oversized_spec", envVal: strings.Repeat("a", 50000), wantSpec: "@google-cloud/adapter-nextjs@" + strings.Repeat("a", 50000), wantVersion: "custom"},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(nodejs.EnvNextJSAdapterVersion, tc.envVal)
+			gotSpec, gotVersion := resolveAdapterSpec()
+			if gotSpec != tc.wantSpec {
+				t.Errorf("resolveAdapterSpec() [%s] spec = %q, want %q", tc.name, gotSpec, tc.wantSpec)
+			}
+			if gotVersion != tc.wantVersion {
+				t.Errorf("resolveAdapterSpec() [%s] version = %q, want %q", tc.name, gotVersion, tc.wantVersion)
 			}
 		})
 	}
