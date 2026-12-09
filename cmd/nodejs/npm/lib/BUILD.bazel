@@ -40,6 +40,8 @@ go_test(
         "//internal/buildpacktest",
         "//internal/mockprocess",
         "//pkg/buildermetadata",
+        "//pkg/env",
+        "//pkg/gcpbuildpack",
         "//pkg/nodejs",
     ],
 )

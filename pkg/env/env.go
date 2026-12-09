@@ -78,6 +78,9 @@ const (
 	// NoCache is an env var used to disable creation of cache layers.
 	NoCache = "GOOGLE_NO_CACHE"
 
+	// CNBSkipRestore is a CNB lifecycle env var indicating cache restoration is disabled.
+	CNBSkipRestore = "CNB_SKIP_RESTORE"
+
 	// GAEMain is an env var used to specify path or fully qualified package name of the main package in App Engine buildpacks.
 	// Behavior: In Go, the value is cleaned up and passed on to subsequent buildpacks as GOOGLE_BUILDABLE.
 	GAEMain = "GAE_YAML_MAIN"
@@ -237,6 +240,9 @@ const (
 
 	// BuildIntelligenceFeature is an experiment flag to enable build intelligence feature.
 	BuildIntelligenceFeature = "X_GOOGLE_BUILD_INTELLIGENCE"
+
+	// OptimizeNPMBuild is an experiment flag to enable npm buildpack build speed and image size optimizations.
+	OptimizeNPMBuild = "X_GOOGLE_OPTIMIZE_NPM_BUILD"
 )
 
 const (

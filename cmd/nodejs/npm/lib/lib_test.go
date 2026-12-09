@@ -16,11 +16,17 @@ package lib
 
 import (
 	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	bpt "github.com/GoogleCloudPlatform/buildpacks/internal/buildpacktest"
 	"github.com/GoogleCloudPlatform/buildpacks/internal/mockprocess"
 	"github.com/GoogleCloudPlatform/buildpacks/pkg/buildermetadata"
+	"github.com/GoogleCloudPlatform/buildpacks/pkg/env"
+	gcp "github.com/GoogleCloudPlatform/buildpacks/pkg/gcpbuildpack"
 	"github.com/GoogleCloudPlatform/buildpacks/pkg/nodejs"
 )
 
@@ -206,6 +212,319 @@ func TestBuild(t *testing.T) {
 				if got := result.MetadataAdded()[buildermetadata.LockFile]; got != tc.wantLockFile {
 					t.Errorf("LockFile metadata = %q, want %q", got, tc.wantLockFile)
 				}
+			}
+		})
+	}
+}
+
+type fakeCacheCopier struct {
+	restoredModules bool
+	savedModules    bool
+}
+
+func (c *fakeCacheCopier) Restore(_ *gcp.Context, src, dst string) error {
+	if dst == "node_modules" {
+		c.restoredModules = true
+	}
+	return os.CopyFS(dst, os.DirFS(src))
+}
+
+func (c *fakeCacheCopier) Save(_ *gcp.Context, src, dst string) error {
+	if src == "node_modules" {
+		c.savedModules = true
+	}
+	if err := os.MkdirAll(src, 0755); err != nil {
+		return err
+	}
+	return os.CopyFS(dst, os.DirFS(src))
+}
+
+type directBuildResult struct {
+	codeDir       string
+	copier        fakeCacheCopier
+	ranNPMInstall bool
+	ranNPMCI      bool
+}
+
+const sampleNextLockfile = `{
+  "name": "test-next-app",
+  "version": "1.0.0",
+  "lockfileVersion": 3,
+  "requires": true,
+  "packages": {
+    "": {"name": "test-next-app", "version": "1.0.0"},
+    "node_modules/next": {"version": "15.1.9"},
+    "node_modules/typescript": {"version": "5.7.2", "dev": true}
+  }
+}`
+
+func runBuildFnForTest(t *testing.T, layersDir string, files map[string]string, extraOpts ...gcp.ContextOption) directBuildResult {
+	t.Helper()
+
+	codeDir := t.TempDir()
+	for rel, content := range files {
+		full := filepath.Join(codeDir, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0755); err != nil {
+			t.Fatalf("os.MkdirAll(%q) failed: %v", filepath.Dir(full), err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0644); err != nil {
+			t.Fatalf("os.WriteFile(%q) failed: %v", full, err)
+		}
+	}
+	t.Chdir(codeDir)
+
+	bpDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bpDir, "buildpack.toml"), []byte("api = \"0.9\"\n[buildpack]\nid = \"google.nodejs.npm\"\nversion = \"1.0.0\"\n"), 0644); err != nil {
+		t.Fatalf("os.WriteFile(buildpack.toml) failed: %v", err)
+	}
+	platformDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(platformDir, "env"), 0755); err != nil {
+		t.Fatalf("os.MkdirAll(platform/env) failed: %v", err)
+	}
+	t.Setenv("CNB_BUILDPACK_DIR", bpDir)
+	t.Setenv("CNB_LAYERS_DIR", layersDir)
+	t.Setenv("CNB_PLATFORM_DIR", platformDir)
+	t.Setenv("CNB_BP_PLAN_PATH", filepath.Join(t.TempDir(), "plan.toml"))
+
+	res := directBuildResult{codeDir: codeDir}
+	mockExec := func(cmd string, args ...string) *exec.Cmd {
+		switch {
+		case cmd == "node":
+			return exec.Command("printf", "v22.12.0\n")
+		case cmd == "npm" && len(args) > 0 && args[0] == "--version":
+			return exec.Command("printf", "10.9.0\n")
+		case cmd == "npm" && len(args) > 0 && (args[0] == "ci" || args[0] == "install"):
+			if args[0] == "ci" {
+				res.ranNPMCI = true
+			} else {
+				res.ranNPMInstall = true
+			}
+		}
+		return exec.Command("true")
+	}
+
+	origArgs := os.Args
+	os.Args = []string{"build"}
+	defer func() { os.Args = origArgs }()
+
+	opts := append([]gcp.ContextOption{
+		gcp.WithCapability(nodejs.NPMCacheCopierCapability, &res.copier),
+		gcp.WithExecCmd(mockExec),
+	}, extraOpts...)
+	gcp.Main(DetectFn, BuildFn, opts...)
+	return res
+}
+
+func TestSkipUnpersistedDependencyCache(t *testing.T) {
+	testCases := []struct {
+		name string
+		envs map[string]string
+		want bool
+	}{
+		{
+			name: "flag_disabled_with_no_cache",
+			envs: map[string]string{env.NoCache: "true"},
+			want: false,
+		},
+		{
+			name: "flag_disabled_with_cnb_skip_restore",
+			envs: map[string]string{env.CNBSkipRestore: "true"},
+			want: false,
+		},
+		{
+			name: "flag_enabled_with_no_cache",
+			envs: map[string]string{
+				env.OptimizeNPMBuild: "true",
+				env.NoCache:          "1",
+			},
+			want: true,
+		},
+		{
+			name: "flag_enabled_with_cnb_skip_restore",
+			envs: map[string]string{
+				env.OptimizeNPMBuild: "true",
+				env.CNBSkipRestore:   "true",
+			},
+			want: true,
+		},
+		{
+			name: "flag_enabled_with_caching_enabled",
+			envs: map[string]string{env.OptimizeNPMBuild: "true"},
+			want: false,
+		},
+		{
+			name: "flag_enabled_with_false_values",
+			envs: map[string]string{
+				env.OptimizeNPMBuild: "true",
+				env.NoCache:          "false",
+				env.CNBSkipRestore:   "false",
+			},
+			want: false,
+		},
+		{
+			name: "flag_enabled_with_malformed_cnb_skip_restore",
+			envs: map[string]string{
+				env.OptimizeNPMBuild: "true",
+				env.CNBSkipRestore:   "invalid",
+			},
+			want: false,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			for k, v := range tc.envs {
+				t.Setenv(k, v)
+			}
+			if got := skipUnpersistedDependencyCache(); got != tc.want {
+				t.Errorf("skipUnpersistedDependencyCache() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestBuildCNBSkipRestore(t *testing.T) {
+	nextFiles := map[string]string{
+		"package.json":      `{"name":"test-next-app","scripts":{"build":"next build","start":"next start","dev":"next dev"},"dependencies":{"next":"15.1.9"},"devDependencies":{"typescript":"5.7.2"}}`,
+		"package-lock.json": sampleNextLockfile,
+	}
+	testCases := []struct {
+		name                string
+		seedCache           bool
+		envs                map[string]string
+		wantSavedModules    bool
+		wantModuleCacheTOML bool
+	}{
+		{
+			name: "flag_disabled_preserves_legacy_module_save",
+			envs: map[string]string{
+				env.CNBSkipRestore: "true",
+			},
+			wantSavedModules:    true,
+			wantModuleCacheTOML: true,
+		},
+		{
+			name:      "flag_enabled_clears_stale_cache_and_skips_save",
+			seedCache: true,
+			envs: map[string]string{
+				env.OptimizeNPMBuild: "true",
+				env.CNBSkipRestore:   "true",
+			},
+			wantSavedModules:    false,
+			wantModuleCacheTOML: false,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			layersDir := t.TempDir()
+			if tc.seedCache {
+				t.Setenv(env.OptimizeNPMBuild, "true")
+				runBuildFnForTest(t, layersDir, nextFiles)
+			}
+			for k, v := range tc.envs {
+				t.Setenv(k, v)
+			}
+
+			res := runBuildFnForTest(t, layersDir, nextFiles)
+
+			if res.copier.restoredModules {
+				t.Errorf("BuildFn() restoredModules = true, want false")
+			}
+			if !res.ranNPMCI && !res.ranNPMInstall {
+				t.Errorf("BuildFn() ranNPMCI=%v ranNPMInstall=%v, want fresh install", res.ranNPMCI, res.ranNPMInstall)
+			}
+			if res.copier.savedModules != tc.wantSavedModules {
+				t.Errorf("BuildFn() savedModules = %v, want %v", res.copier.savedModules, tc.wantSavedModules)
+			}
+			rawTOML, err := os.ReadFile(filepath.Join(layersDir, "npm_modules.toml"))
+			if err != nil {
+				t.Fatalf("os.ReadFile(npm_modules.toml) failed: %v", err)
+			}
+			if got := strings.Contains(string(rawTOML), "cache = true"); got != tc.wantModuleCacheTOML {
+				t.Errorf("npm_modules.toml cache=true is %v, want %v; content:\n%s", got, tc.wantModuleCacheTOML, string(rawTOML))
+			}
+		})
+	}
+}
+
+func TestBuildCacheModes(t *testing.T) {
+	nextFiles := map[string]string{
+		"package.json":      `{"name":"test-next-app","scripts":{"build":"next build","start":"next start","dev":"next dev"},"dependencies":{"next":"15.1.9"},"devDependencies":{"typescript":"5.7.2"}}`,
+		"package-lock.json": sampleNextLockfile,
+	}
+	testCases := []struct {
+		name                string
+		seedCache           bool
+		envs                map[string]string
+		opts                []gcp.ContextOption
+		wantSavedModules    bool
+		wantModuleCacheTOML bool
+	}{
+		{
+			name: "flag_disabled_preserves_legacy_module_save",
+			envs: map[string]string{
+				env.NoCache: "true",
+			},
+			wantSavedModules:    true,
+			wantModuleCacheTOML: false,
+		},
+		{
+			name:      "no_cache_clears_stale_cache_and_skips_save",
+			seedCache: true,
+			envs: map[string]string{
+				env.OptimizeNPMBuild: "true",
+				env.NoCache:          "1",
+			},
+		},
+		{
+			name: "cache_enabled_saves_modules_on_cold_build",
+			envs: map[string]string{
+				env.OptimizeNPMBuild: "true",
+			},
+			wantSavedModules:    true,
+			wantModuleCacheTOML: true,
+		},
+		{
+			name: "maker_devsync_skips_cache_copies",
+			envs: map[string]string{
+				env.OptimizeNPMBuild:        "true",
+				env.DevSync:                 "true",
+				env.XGoogleDevSyncActivated: "true",
+			},
+			opts:                []gcp.ContextOption{gcp.WithCapability(nodejs.NPMCacheCopierCapability, nodejs.MakerNPMCacheCopier{})},
+			wantModuleCacheTOML: true,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			layersDir := t.TempDir()
+			if tc.seedCache {
+				t.Setenv(env.OptimizeNPMBuild, "true")
+				runBuildFnForTest(t, layersDir, nextFiles)
+			}
+			for k, v := range tc.envs {
+				t.Setenv(k, v)
+			}
+
+			res := runBuildFnForTest(t, layersDir, nextFiles, tc.opts...)
+
+			if res.copier.restoredModules {
+				t.Errorf("BuildFn() restoredModules = true, want false")
+			}
+			if !res.ranNPMCI && !res.ranNPMInstall {
+				t.Errorf("BuildFn() ranNPMCI=%v ranNPMInstall=%v, want fresh install", res.ranNPMCI, res.ranNPMInstall)
+			}
+			if res.copier.savedModules != tc.wantSavedModules {
+				t.Errorf("BuildFn() savedModules = %v, want %v", res.copier.savedModules, tc.wantSavedModules)
+			}
+			rawTOML, err := os.ReadFile(filepath.Join(layersDir, "npm_modules.toml"))
+			if err != nil {
+				t.Fatalf("os.ReadFile(npm_modules.toml) failed: %v", err)
+			}
+			if got := strings.Contains(string(rawTOML), "cache = true"); got != tc.wantModuleCacheTOML {
+				t.Errorf("npm_modules.toml cache=true is %v, want %v; content:\n%s", got, tc.wantModuleCacheTOML, string(rawTOML))
 			}
 		})
 	}

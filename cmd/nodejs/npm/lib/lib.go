@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Implements nodejs/npm buildpack.
+// Package lib implements the nodejs/npm buildpack.
 // The npm buildpack installs dependencies using npm.
 package lib
 
@@ -105,12 +105,22 @@ func BuildFn(ctx *gcp.Context) error {
 		}
 	}
 
+	skipCache := skipUnpersistedDependencyCache()
+	if skipCache {
+		ml.Cache = false
+	}
+
 	if vendorNpmDeps {
 		buildermetrics.GlobalBuilderMetrics().GetCounter(buildermetrics.NpmVendorDependenciesCounterID).Increment(1)
 		if _, err := ctx.Exec([]string{"npm", "rebuild"}, gcp.WithEnv("NODE_ENV="+buildNodeEnv), gcp.WithUserAttribution); err != nil {
 			return err
 		}
 	} else {
+		if skipCache {
+			if err := ctx.ClearLayer(ml); err != nil {
+				return fmt.Errorf("clearing layer: %w", err)
+			}
+		}
 		cached, err := nodejs.CheckOrClearCache(ctx, ml, cache.WithStrings(buildNodeEnv), cache.WithFiles("package.json", lockfile))
 		if err != nil {
 			return fmt.Errorf("checking cache: %w", err)
@@ -136,8 +146,10 @@ func BuildFn(ctx *gcp.Context) error {
 			if _, err := ctx.Exec([]string{"npm", installCmd, "--quiet", "--no-fund", "--no-audit"}, gcp.WithEnv("NODE_ENV="+buildNodeEnv), gcp.WithUserAttribution); err != nil {
 				return err
 			}
-			if err := nodejs.SaveModules(ctx, "node_modules", nm); err != nil {
-				return err
+			if !skipCache {
+				if err := nodejs.SaveModules(ctx, "node_modules", nm); err != nil {
+					return err
+				}
 			}
 		}
 	}
@@ -256,6 +268,20 @@ func shouldPrune(ctx *gcp.Context, pjs *nodejs.PackageJSON) bool {
 		return false
 	}
 	return true
+}
+
+// skipUnpersistedDependencyCache reports whether the npm_modules cache layer
+// copy should be skipped because optimization is enabled and layer caching is
+// disabled by the platform (GOOGLE_NO_CACHE for pack builds or CNB_SKIP_RESTORE
+// for lifecycle builds).
+func skipUnpersistedDependencyCache() bool {
+	optimizeNPMBuild, _ := env.IsPresentAndTrue(env.OptimizeNPMBuild)
+	if !optimizeNPMBuild {
+		return false
+	}
+	noCache, _ := env.IsPresentAndTrue(env.NoCache)
+	skipRestore, _ := env.IsPresentAndTrue(env.CNBSkipRestore)
+	return noCache || skipRestore
 }
 
 func upgradeNPM(ctx *gcp.Context, pjs *nodejs.PackageJSON) error {
