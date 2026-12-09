@@ -46,6 +46,8 @@ import (
 	nodejsturborepo "github.com/GoogleCloudPlatform/buildpacks/cmd/nodejs/turborepo/lib"
 	nodejswebbundle "github.com/GoogleCloudPlatform/buildpacks/cmd/nodejs/webbundle/lib"
 	nodejswebnextjs "github.com/GoogleCloudPlatform/buildpacks/cmd/nodejs/webnextjs/lib"
+	nodejswebnx "github.com/GoogleCloudPlatform/buildpacks/cmd/nodejs/webnx/lib"
+	nodejswebturborepo "github.com/GoogleCloudPlatform/buildpacks/cmd/nodejs/webturborepo/lib"
 	nodejsyarn "github.com/GoogleCloudPlatform/buildpacks/cmd/nodejs/yarn/lib"
 	phpcomposer "github.com/GoogleCloudPlatform/buildpacks/cmd/php/composer/lib"
 	phpcomposergcpbuild "github.com/GoogleCloudPlatform/buildpacks/cmd/php/composer_gcp_build/lib"
@@ -238,6 +240,14 @@ func init() {
 	buildpacks["google.nodejs.webnextjs"] = gcp.BuildpackFuncs{
 		Detect: nodejswebnextjs.DetectFn,
 		Build:  nodejswebnextjs.BuildFn,
+	}
+	buildpacks["google.nodejs.webnx"] = gcp.BuildpackFuncs{
+		Detect: nodejswebnx.DetectFn,
+		Build:  nodejswebnx.BuildFn,
+	}
+	buildpacks["google.nodejs.webturborepo"] = gcp.BuildpackFuncs{
+		Detect: nodejswebturborepo.DetectFn,
+		Build:  nodejswebturborepo.BuildFn,
 	}
 	buildpacks["google.php.composer"] = gcp.BuildpackFuncs{
 		Detect: phpcomposer.DetectFn,

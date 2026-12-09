@@ -80,6 +80,14 @@ description = "Builder for the Node.js runtime"
   id = "google.nodejs.webnextjs"
   uri = "webnextjs.tgz"
 
+[[buildpacks]]
+  id = "google.nodejs.webnx"
+  uri = "webnx.tgz"
+
+[[buildpacks]]
+  id = "google.nodejs.webturborepo"
+  uri = "webturborepo.tgz"
+
 # The Firebase apphosting order group for Node.js applications.
 # TODO: Change the naming convention for firebase apphosting buildpacks
 # since Serverless Runtimes prefers generic buildpack names.
@@ -469,6 +477,14 @@ description = "Builder for the Node.js runtime"
     optional = true
 
   [[order.group]]
+    id = "google.nodejs.webturborepo"
+    optional = true
+
+  [[order.group]]
+    id = "google.nodejs.webnx"
+    optional = true
+
+  [[order.group]]
     id = "google.nodejs.yarn"
 
   [[order.group]]
@@ -498,6 +514,14 @@ description = "Builder for the Node.js runtime"
 
   [[order.group]]
     id = "google.nodejs.webnextjs"
+    optional = true
+
+  [[order.group]]
+    id = "google.nodejs.webturborepo"
+    optional = true
+
+  [[order.group]]
+    id = "google.nodejs.webnx"
     optional = true
 
   [[order.group]]
@@ -533,6 +557,14 @@ description = "Builder for the Node.js runtime"
     optional = true
 
   [[order.group]]
+    id = "google.nodejs.webturborepo"
+    optional = true
+
+  [[order.group]]
+    id = "google.nodejs.webnx"
+    optional = true
+
+  [[order.group]]
     id = "google.nodejs.bun"
 
   [[order.group]]
@@ -562,6 +594,14 @@ description = "Builder for the Node.js runtime"
 
   [[order.group]]
     id = "google.nodejs.webnextjs"
+    optional = true
+
+  [[order.group]]
+    id = "google.nodejs.webturborepo"
+    optional = true
+
+  [[order.group]]
+    id = "google.nodejs.webnx"
     optional = true
 
   [[order.group]]

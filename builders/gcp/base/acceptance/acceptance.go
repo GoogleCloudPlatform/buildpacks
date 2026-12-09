@@ -49,6 +49,8 @@ const (
 	nodeBun                 = "google.nodejs.bun"
 	nodeRuntime             = "google.nodejs.runtime"
 	nodeYarn                = "google.nodejs.yarn"
+	nodeWebTurborepo        = "google.nodejs.webturborepo"
+	nodeWebNx               = "google.nodejs.webnx"
 	nodeWebNextJS           = "google.nodejs.webnextjs"
 	nodeWebBundle           = "google.nodejs.webbundle"
 	phpRuntime              = "google.php.runtime"

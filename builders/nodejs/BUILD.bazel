@@ -30,6 +30,8 @@ BUILDPACKS = [
 
     "//cmd/nodejs/webbundle:webbundle.tgz",
     "//cmd/nodejs/webnextjs:webnextjs.tgz",
+    "//cmd/nodejs/webnx:webnx.tgz",
+    "//cmd/nodejs/webturborepo:webturborepo.tgz",
 ]
 
 BUILDPACKS_USING_RUNNER = [
@@ -54,6 +56,8 @@ BUILDPACKS_USING_RUNNER = [
 
     "//cmd/nodejs/webbundle:webbundle_using_runner.tgz",
     "//cmd/nodejs/webnextjs:webnextjs_using_runner.tgz",
+    "//cmd/nodejs/webnx:webnx_using_runner.tgz",
+    "//cmd/nodejs/webturborepo:webturborepo_using_runner.tgz",
 ]
 
 builder(

@@ -153,6 +153,14 @@ description = "Ubuntu 24.04 base image with buildpacks for .NET, Dart, Go, Java,
   uri = "nodejs/webnextjs_using_runner.tgz"
 
 [[buildpacks]]
+  id = "google.nodejs.webnx"
+  uri = "nodejs/webnx_using_runner.tgz"
+
+[[buildpacks]]
+  id = "google.nodejs.webturborepo"
+  uri = "nodejs/webturborepo_using_runner.tgz"
+
+[[buildpacks]]
   id = "google.python.runtime"
   uri = "python/runtime_using_runner.tgz"
 
@@ -1066,6 +1074,14 @@ description = "Ubuntu 24.04 base image with buildpacks for .NET, Dart, Go, Java,
     optional = true
 
   [[order.group]]
+    id = "google.nodejs.webturborepo"
+    optional = true
+
+  [[order.group]]
+    id = "google.nodejs.webnx"
+    optional = true
+
+  [[order.group]]
     id = "google.nodejs.yarn"
 
   [[order.group]]
@@ -1093,6 +1109,14 @@ description = "Ubuntu 24.04 base image with buildpacks for .NET, Dart, Go, Java,
 
   [[order.group]]
     id = "google.nodejs.webnextjs"
+    optional = true
+
+  [[order.group]]
+    id = "google.nodejs.webturborepo"
+    optional = true
+
+  [[order.group]]
+    id = "google.nodejs.webnx"
     optional = true
 
   [[order.group]]
@@ -1126,6 +1150,14 @@ description = "Ubuntu 24.04 base image with buildpacks for .NET, Dart, Go, Java,
     optional = true
 
   [[order.group]]
+    id = "google.nodejs.webturborepo"
+    optional = true
+
+  [[order.group]]
+    id = "google.nodejs.webnx"
+    optional = true
+
+  [[order.group]]
     id = "google.nodejs.bun"
 
   [[order.group]]
@@ -1153,6 +1185,14 @@ description = "Ubuntu 24.04 base image with buildpacks for .NET, Dart, Go, Java,
 
   [[order.group]]
     id = "google.nodejs.webnextjs"
+    optional = true
+
+  [[order.group]]
+    id = "google.nodejs.webturborepo"
+    optional = true
+
+  [[order.group]]
+    id = "google.nodejs.webnx"
     optional = true
 
   [[order.group]]

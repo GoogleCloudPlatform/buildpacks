@@ -32,7 +32,7 @@ func TestAcceptanceNodeJs(t *testing.T) {
 			Name:            "simple application",
 			App:             "simple",
 			MustUse:         []string{nodeRuntime, nodeNPM},
-			MustNotUse:      []string{nodeWebNextJS, nodeWebBundle},
+			MustNotUse:      []string{nodeWebTurborepo, nodeWebNx, nodeWebNextJS, nodeWebBundle},
 			EnableCacheTest: true,
 		},
 		{
