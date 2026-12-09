@@ -15,6 +15,7 @@
 package lib
 
 import (
+	"strings"
 	"testing"
 
 	bpt "github.com/GoogleCloudPlatform/buildpacks/internal/buildpacktest"
@@ -92,6 +93,7 @@ func TestBuild(t *testing.T) {
 		wantExitCode      int
 		wantCommands      []string
 		doNotWantCommands []string
+		wantLogSubstring  string
 		files             map[string]string
 	}{
 		{
@@ -135,6 +137,60 @@ func TestBuild(t *testing.T) {
 				"bun install --frozen-lockfile",
 			},
 		},
+		{
+			name: "monorepo_turbo_present_runs_turbo",
+			envs: []string{
+				nodejs.EnvWebFrameworks + "=true",
+				"X_GOOGLE_RELEASE_TRACK=ALPHA",
+				nodejs.EnvWebAdapterActive + "=true",
+				nodejs.EnvMonorepoCommand + "=turbo",
+				nodejs.EnvMonorepoProject + "=web",
+				nodejs.EnvMonorepoBuildArgs + "=--filter=web,--env-mode=loose",
+			},
+			mocks: []*mockprocess.Mock{
+				mockprocess.New(`^bun install --frozen-lockfile`, mockprocess.WithExitCode(0)),
+				mockprocess.New(`^node_modules/.bin/turbo run build --filter=web --env-mode=loose`, mockprocess.WithExitCode(0)),
+			},
+			files: map[string]string{
+				"package.json":            `{"scripts":{"build":"turbo run build"}}`,
+				"bun.lock":                "lock-content",
+				"node_modules/.bin/turbo": "",
+			},
+			wantCommands: []string{
+				"bun install --frozen-lockfile",
+				"node_modules/.bin/turbo run build --filter=web --env-mode=loose",
+			},
+			doNotWantCommands: []string{
+				"bun run build",
+			},
+		},
+		{
+			name: "monorepo_turbo_missing_falls_back_to_root_build",
+			envs: []string{
+				nodejs.EnvWebFrameworks + "=true",
+				"X_GOOGLE_RELEASE_TRACK=ALPHA",
+				nodejs.EnvWebAdapterActive + "=true",
+				nodejs.EnvMonorepoCommand + "=turbo",
+				nodejs.EnvMonorepoProject + "=web",
+				nodejs.EnvMonorepoBuildArgs + "=--filter=web,--env-mode=loose",
+			},
+			mocks: []*mockprocess.Mock{
+				mockprocess.New(`^bun install --frozen-lockfile`, mockprocess.WithExitCode(0)),
+				mockprocess.New(`^bun run build`, mockprocess.WithExitCode(0)),
+			},
+			files: map[string]string{
+				"package.json": `{"scripts":{"build":"bunx turbo run build"}}`,
+				"bun.lock":     "lock-content",
+			},
+			wantCommands: []string{
+				"bun install --frozen-lockfile",
+				"bun run build",
+			},
+			doNotWantCommands: []string{
+				"node_modules/.bin/turbo run build",
+			},
+			wantLogSubstring: `falling back to root build script "bun run build"`,
+		},
 	}
 
 	for _, tc := range testCases {
@@ -166,6 +222,10 @@ func TestBuild(t *testing.T) {
 				if result.CommandExecuted(cmd) {
 					t.Errorf("expected command %q not to be executed, but it was, build output: %s", cmd, result.Output)
 				}
+			}
+
+			if tc.wantLogSubstring != "" && !strings.Contains(result.Output, tc.wantLogSubstring) {
+				t.Errorf("%s: build output = %q, want substring %q", tc.name, result.Output, tc.wantLogSubstring)
 			}
 		})
 	}

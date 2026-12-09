@@ -309,6 +309,7 @@ func yarn1InstallModulesWebAdapter(ctx *gcp.Context, yarnLockExists, freezeLockf
 	if len(buildCmds) == 0 {
 		return nil
 	}
+	buildCmds = nodejs.ResolveMonorepoBuildCommands(ctx, pkgJSON, "yarn", buildCmds)
 	if err := runBuildCommands(ctx, buildCmds, isCustomBuild, pathEnv); err != nil {
 		return err
 	}
@@ -387,6 +388,7 @@ func yarn2InstallModules(ctx *gcp.Context, pjs *nodejs.PackageJSON) error {
 			return err
 		}
 		buildCmds, isCustomBuild := nodejs.DetermineBuildCommands(pjs, "yarn")
+		buildCmds = nodejs.ResolveMonorepoBuildCommands(ctx, pjs, "yarn", buildCmds)
 		nodeBin := filepath.Join(ctx.ApplicationRoot(), "node_modules", ".bin")
 		pathEnv := gcp.WithEnv(fmt.Sprintf("PATH=%s:%s", os.Getenv("PATH"), nodeBin))
 		if err := runBuildCommands(ctx, buildCmds, isCustomBuild, pathEnv); err != nil {

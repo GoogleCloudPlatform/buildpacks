@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/GoogleCloudPlatform/buildpacks/pkg/buildermetadata"
@@ -48,6 +49,9 @@ var (
 	minPruneVersion = semver.MustParse("5.7.0")
 	// minNpmCIVersion is the first npm version that suports the ci command.
 	minNpmCIVersion = semver.MustParse("6.14.0")
+	// safeMonorepoCommandRegex restricts node_modules/.bin/ executable names
+	// to a single path-safe, non-flag token.
+	safeMonorepoCommandRegex = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 )
 
 // watchEntrypointFile returns the entrypoint file to be used with node --watch.
@@ -245,40 +249,113 @@ func DetermineBuildCommands(pjs *PackageJSON, pkgTool string) (cmds []string, is
 		}
 	}
 
-	if HasScript(pjs, ScriptBuild) {
-		buildermetrics.GlobalBuilderMetrics().GetCounter(buildermetrics.NpmBuildUsageCounterID).Increment(1)
-		if build := pjs.Scripts[ScriptBuild]; strings.TrimSpace(build) == "" {
-			return []string{}, false
-		}
-		return []string{runCommand(pkgTool, "build")}, false
+	return rootBuildCommands(pjs, pkgTool), false
+}
+
+func rootBuildCommands(pjs *PackageJSON, pkgTool string) []string {
+	if !HasScript(pjs, ScriptBuild) {
+		return []string{}
+	}
+	buildermetrics.GlobalBuilderMetrics().GetCounter(buildermetrics.NpmBuildUsageCounterID).Increment(1)
+	if build := pjs.Scripts[ScriptBuild]; strings.TrimSpace(build) == "" {
+		return []string{}
+	}
+	return []string{runCommand(pkgTool, ScriptBuild)}
+}
+
+// ResolveMonorepoBuildCommands verifies that a monorepo build command selected
+// by DetermineBuildCommands (such as node_modules/.bin/turbo or
+// node_modules/.bin/nx) is present in the application root after dependencies
+// are installed. If the binary is missing, it logs a warning and falls back to
+// the root package.json "build" script, or an empty slice if none is defined.
+//
+// Call this after dependency installation and before executing buildCmds. Yarn
+// Plug'n'Play commands ("yarn turbo ...", "yarn nx ..."), custom builds, and
+// non-monorepo commands are returned unchanged.
+func ResolveMonorepoBuildCommands(ctx *gcp.Context, pjs *PackageJSON, pkgTool string, buildCmds []string) []string {
+	if !WebAdapterActive() || len(buildCmds) != 1 {
+		return buildCmds
+	}
+	if _, ok := os.LookupEnv(AppHostingBuildEnv); ok {
+		return buildCmds
+	}
+	monorepoCmd := strings.TrimSpace(os.Getenv(EnvMonorepoCommand))
+	if monorepoCmd == "" {
+		return buildCmds
 	}
 
-	return []string{}, false
+	const binDirPrefix = "node_modules/.bin/"
+	expectedBin := binDirPrefix + monorepoCmd
+	matchesBinCmd := buildCmds[0] == expectedBin || strings.HasPrefix(buildCmds[0], expectedBin+" ")
+	matchesYarnCmd := pkgTool == "yarn" && strings.HasPrefix(buildCmds[0], "yarn "+monorepoCmd+" run ")
+	if !matchesBinCmd && !matchesYarnCmd {
+		return buildCmds
+	}
+
+	if !isSafeMonorepoCommand(monorepoCmd) {
+		return fallbackToRootBuild(ctx, pjs, pkgTool, fmt.Sprintf("Monorepo command %q is not a safe binary name", monorepoCmd))
+	}
+	if matchesYarnCmd {
+		return buildCmds
+	}
+
+	rootDir := ctx.ApplicationRoot()
+	if pkgTool == "yarn" && hasYarnPnP(rootDir) {
+		return []string{"yarn " + strings.TrimPrefix(buildCmds[0], binDirPrefix)}
+	}
+
+	binPath := filepath.Join(rootDir, "node_modules", ".bin", monorepoCmd)
+	if fileExistsOnDisk(binPath) {
+		return buildCmds
+	}
+
+	return fallbackToRootBuild(ctx, pjs, pkgTool, fmt.Sprintf("Monorepo command %q was not found at %s after dependency installation", monorepoCmd, expectedBin))
+}
+
+func fallbackToRootBuild(ctx *gcp.Context, pjs *PackageJSON, pkgTool, reason string) []string {
+	fallbackCmds := rootBuildCommands(pjs, pkgTool)
+	if len(fallbackCmds) > 0 {
+		ctx.Warnf("%s; falling back to root build script %q.", reason, fallbackCmds[0])
+	} else {
+		ctx.Warnf("%s and root package.json has no build script; skipping build.", reason)
+	}
+	return fallbackCmds
+}
+
+func isSafeMonorepoCommand(cmd string) bool {
+	return filepath.IsLocal(cmd) && safeMonorepoCommandRegex.MatchString(cmd)
 }
 
 func determineWebFrameworkBuildCommands(pkgTool string) ([]string, bool) {
 	if monorepoCmd := strings.TrimSpace(os.Getenv(EnvMonorepoCommand)); monorepoCmd != "" {
-		return monorepoCommandBuild(monorepoCmd, pkgTool), true
+		return monorepoCommandBuild(monorepoCmd, pkgTool)
 	}
 
-	buildable := strings.TrimSpace(os.Getenv(env.Buildable))
-	if buildable == "" {
+	rootDir, err := os.Getwd()
+	if err != nil {
 		return nil, false
 	}
-	cleanDir := filepath.ToSlash(filepath.Clean(buildable))
-	cleanDir = strings.TrimPrefix(cleanDir, "./")
-	if cleanDir == "" || cleanDir == "." {
+	appDir, ok, err := BuildableSubdir(rootDir)
+	if err != nil || !ok {
+		return nil, false
+	}
+	relDir, err := filepath.Rel(rootDir, appDir)
+	if err != nil {
+		return nil, false
+	}
+	cleanDir := filepath.ToSlash(relDir)
+	if cleanDir == "" || cleanDir == "." || strings.HasPrefix(cleanDir, "-") || strings.ContainsAny(cleanDir, " \t\r\n") {
 		return nil, false
 	}
 
 	// If a monorepo orchestrator config exists at the root but MONOREPO_COMMAND
 	// was not set (e.g. webturborepo/webnx stood down due to a missing project
 	// name), fall back to root build.
-	if fileExistsOnDisk("turbo.json") || fileExistsOnDisk("turbo.jsonc") || fileExistsOnDisk("nx.json") {
+	if fileExistsOnDisk(filepath.Join(rootDir, "turbo.json")) || fileExistsOnDisk(filepath.Join(rootDir, "turbo.jsonc")) || fileExistsOnDisk(filepath.Join(rootDir, "nx.json")) {
 		return nil, false
 	}
 
-	appPkgJSON, err := ReadPackageJSONIfExists(cleanDir)
+	appPkgJSON, err := ReadPackageJSONIfExists(appDir)
 	if err != nil {
 		// Ignoring the error is safe: this code only runs when WebAdapterActive()
 		// is true, and webnextjs sets GOOGLE_WEB_ADAPTER_ACTIVE only after it has
@@ -297,7 +374,7 @@ func determineWebFrameworkBuildCommands(pkgTool string) ([]string, bool) {
 	case "pnpm":
 		return []string{fmt.Sprintf("pnpm --filter ./%s run build", cleanDir)}, true
 	case "yarn":
-		if appName := strings.TrimSpace(appPkgJSON.Name); appName != "" {
+		if appName := strings.TrimSpace(appPkgJSON.Name); appName != "" && ValidMonorepoTargetName(appName) {
 			return []string{fmt.Sprintf("yarn workspace %s run build", appName)}, true
 		}
 		return []string{fmt.Sprintf("yarn --cwd %s run build", cleanDir)}, true
@@ -308,7 +385,11 @@ func determineWebFrameworkBuildCommands(pkgTool string) ([]string, bool) {
 	}
 }
 
-func monorepoCommandBuild(monorepoCmd, pkgTool string) []string {
+func monorepoCommandBuild(monorepoCmd, pkgTool string) ([]string, bool) {
+	if !isSafeMonorepoCommand(monorepoCmd) {
+		return nil, false
+	}
+
 	var args []string
 	if rawArgs := strings.TrimSpace(os.Getenv(EnvMonorepoBuildArgs)); rawArgs != "" {
 		for _, arg := range strings.Split(rawArgs, ",") {
@@ -320,7 +401,7 @@ func monorepoCommandBuild(monorepoCmd, pkgTool string) []string {
 	project := strings.TrimSpace(os.Getenv(EnvMonorepoProject))
 
 	binPrefix := "node_modules/.bin/"
-	if pkgTool == "yarn" && (fileExistsOnDisk(".pnp.cjs") || fileExistsOnDisk(".pnp.js")) {
+	if pkgTool == "yarn" && hasYarnPnP("") {
 		binPrefix = "yarn "
 	}
 
@@ -333,7 +414,7 @@ func monorepoCommandBuild(monorepoCmd, pkgTool string) []string {
 		if len(args) > 0 {
 			cmd += " " + strings.Join(args, " ")
 		}
-		return []string{cmd}
+		return []string{cmd}, true
 	case "nx":
 		if project == "" {
 			for _, arg := range args {
@@ -344,23 +425,27 @@ func monorepoCommandBuild(monorepoCmd, pkgTool string) []string {
 			}
 		}
 		if project != "" {
-			return []string{fmt.Sprintf("%snx run %s:build", binPrefix, project)}
+			return []string{fmt.Sprintf("%snx run %s:build", binPrefix, project)}, true
 		}
 		cmd := binPrefix + "nx run build"
 		if len(args) > 0 {
 			cmd += " " + strings.Join(args, " ")
 		}
-		return []string{cmd}
+		return []string{cmd}, true
 	default:
 		cmd := binPrefix + monorepoCmd + " run build"
 		if len(args) > 0 {
 			cmd += " " + strings.Join(args, " ")
 		}
-		return []string{cmd}
+		return []string{cmd}, true
 	}
 }
 
-// fileExistsOnDisk reports whether path is an existing regular file.
+func hasYarnPnP(rootDir string) bool {
+	return fileExistsOnDisk(filepath.Join(rootDir, ".pnp.cjs")) || fileExistsOnDisk(filepath.Join(rootDir, ".pnp.js"))
+}
+
+// fileExistsOnDisk reports whether path exists and is not a directory.
 // DetermineBuildCommands has no gcp.Context, so its helpers can't use
 // ctx.FileExists.
 func fileExistsOnDisk(path string) bool {

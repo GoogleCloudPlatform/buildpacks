@@ -177,6 +177,7 @@ func BuildFn(ctx *gcp.Context) error {
 	}
 
 	if len(buildCmds) > 0 {
+		buildCmds = nodejs.ResolveMonorepoBuildCommands(ctx, pjs, "npm", buildCmds)
 		// If there are multiple build scripts to run, run them one-by-one so the logs are
 		// easier to understand.
 		for _, cmd := range buildCmds {

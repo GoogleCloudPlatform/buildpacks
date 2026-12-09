@@ -15,9 +15,12 @@
 package lib
 
 import (
+	"bytes"
 	"encoding/json"
+	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	buildpacktest "github.com/GoogleCloudPlatform/buildpacks/internal/buildpacktest"
@@ -212,5 +215,155 @@ func TestYarn2InstallModulesWebAdapter(t *testing.T) {
 	)
 	if err := yarn2InstallModules(ctx, &pkgJSON); err != nil {
 		t.Fatalf("yarn2InstallModules() unexpected error: %v", err)
+	}
+}
+
+func TestYarnInstallModulesMonorepoFallback(t *testing.T) {
+	testCases := []struct {
+		name             string
+		yarn2            bool
+		pkgJSON          string
+		files            map[string]string
+		envs             map[string]string
+		mocks            []*mockprocess.Mock
+		wantLogSubstring string
+	}{
+		{
+			name:    "yarn1_missing_turbo_bin_falls_back_to_root_build",
+			yarn2:   false,
+			pkgJSON: `{"scripts":{"build":"npx turbo run build"}}`,
+			envs: map[string]string{
+				nodejs.EnvWebFrameworks:     "true",
+				"X_GOOGLE_RELEASE_TRACK":    "ALPHA",
+				nodejs.EnvWebAdapterActive:  "true",
+				nodejs.EnvMonorepoCommand:   "turbo",
+				nodejs.EnvMonorepoProject:   "web",
+				nodejs.EnvMonorepoBuildArgs: "--filter=web,--env-mode=loose",
+			},
+			mocks: []*mockprocess.Mock{
+				mockprocess.New(`node -v`, mockprocess.WithStdout("v22.0.0")),
+				mockprocess.New(`yarn install --non-interactive --prefer-offline --modules-folder=.*/node_modules --production=false`, mockprocess.WithStdout("installed")),
+				mockprocess.New(`^yarn run build$`, mockprocess.WithStdout("built")),
+				mockprocess.New(`yarn install --ignore-scripts --prefer-offline --production=true --modules-folder=.*/node_modules`, mockprocess.WithStdout("pruned")),
+			},
+			wantLogSubstring: `falling back to root build script "yarn run build"`,
+		},
+		{
+			name:    "yarn2_nx_bin_present_runs_nx",
+			yarn2:   true,
+			pkgJSON: `{"scripts":{"build":"nx build"}}`,
+			files:   map[string]string{"node_modules/.bin/nx": ""},
+			envs: map[string]string{
+				nodejs.EnvWebFrameworks:     "true",
+				"X_GOOGLE_RELEASE_TRACK":    "ALPHA",
+				nodejs.EnvWebAdapterActive:  "true",
+				nodejs.EnvMonorepoCommand:   "nx",
+				nodejs.EnvMonorepoProject:   "web",
+				nodejs.EnvMonorepoBuildArgs: "--project=web",
+			},
+			mocks: []*mockprocess.Mock{
+				mockprocess.New(`^yarn install --immutable$`, mockprocess.WithStdout("installed")),
+				mockprocess.New(`^node_modules/.bin/nx run web:build$`, mockprocess.WithStdout("built")),
+			},
+		},
+		{
+			name:    "yarn2_nx_bin_missing_falls_back_to_root_build",
+			yarn2:   true,
+			pkgJSON: `{"scripts":{"build":"yarn dlx nx run web:build"}}`,
+			envs: map[string]string{
+				nodejs.EnvWebFrameworks:     "true",
+				"X_GOOGLE_RELEASE_TRACK":    "ALPHA",
+				nodejs.EnvWebAdapterActive:  "true",
+				nodejs.EnvMonorepoCommand:   "nx",
+				nodejs.EnvMonorepoProject:   "web",
+				nodejs.EnvMonorepoBuildArgs: "--project=web",
+			},
+			mocks: []*mockprocess.Mock{
+				mockprocess.New(`^yarn install --immutable$`, mockprocess.WithStdout("installed")),
+				mockprocess.New(`^yarn run build$`, mockprocess.WithStdout("built")),
+			},
+			wantLogSubstring: `falling back to root build script "yarn run build"`,
+		},
+		{
+			name:    "yarn2_pnp_preserves_yarn_turbo_without_node_modules",
+			yarn2:   true,
+			pkgJSON: `{"scripts":{"build":"turbo run build"}}`,
+			files:   map[string]string{".pnp.cjs": ""},
+			envs: map[string]string{
+				nodejs.EnvWebFrameworks:     "true",
+				"X_GOOGLE_RELEASE_TRACK":    "ALPHA",
+				nodejs.EnvWebAdapterActive:  "true",
+				nodejs.EnvMonorepoCommand:   "turbo",
+				nodejs.EnvMonorepoProject:   "web",
+				nodejs.EnvMonorepoBuildArgs: "--filter=web,--env-mode=loose",
+			},
+			mocks: []*mockprocess.Mock{
+				mockprocess.New(`^yarn install --immutable$`, mockprocess.WithStdout("installed")),
+				mockprocess.New(`^yarn turbo run build --filter=web --env-mode=loose$`, mockprocess.WithStdout("built")),
+			},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			appDir := t.TempDir()
+			buildpackDir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(appDir, "package.json"), []byte(tc.pkgJSON), 0644); err != nil {
+				t.Fatalf("os.WriteFile(package.json) failed: %v", err)
+			}
+			for rel, content := range tc.files {
+				full := filepath.Join(appDir, rel)
+				if err := os.MkdirAll(filepath.Dir(full), 0755); err != nil {
+					t.Fatalf("os.MkdirAll(%q) failed: %v", filepath.Dir(full), err)
+				}
+				if err := os.WriteFile(full, []byte(content), 0644); err != nil {
+					t.Fatalf("os.WriteFile(%q) failed: %v", full, err)
+				}
+			}
+
+			execCmd, err := mockprocess.NewExecCmd(tc.mocks...)
+			if err != nil {
+				t.Fatalf("mockprocess.NewExecCmd() failed: %v", err)
+			}
+
+			origWorkDir, err := os.Getwd()
+			if err != nil {
+				t.Fatalf("os.Getwd() failed: %v", err)
+			}
+			if err := os.Chdir(appDir); err != nil {
+				t.Fatalf("os.Chdir(%q) failed: %v", appDir, err)
+			}
+			t.Cleanup(func() {
+				_ = os.Chdir(origWorkDir)
+			})
+
+			for k, v := range tc.envs {
+				t.Setenv(k, v)
+			}
+
+			var pkgJSON nodejs.PackageJSON
+			if err := json.Unmarshal([]byte(tc.pkgJSON), &pkgJSON); err != nil {
+				t.Fatalf("json.Unmarshal(package.json) failed: %v", err)
+			}
+
+			var logBuf bytes.Buffer
+			ctx := gcp.NewContext(
+				gcp.WithApplicationRoot(appDir),
+				gcp.WithBuildpackRoot(buildpackDir),
+				gcp.WithExecCmd(execCmd),
+				gcp.WithLogger(log.New(&logBuf, "", 0)),
+			)
+			if tc.yarn2 {
+				err = yarn2InstallModules(ctx, &pkgJSON)
+			} else {
+				err = yarn1InstallModules(ctx, &pkgJSON)
+			}
+			if err != nil {
+				t.Fatalf("%s: install modules unexpected error: %v", tc.name, err)
+			}
+			if tc.wantLogSubstring != "" && !strings.Contains(logBuf.String(), tc.wantLogSubstring) {
+				t.Errorf("%s: logs = %q, want substring %q", tc.name, logBuf.String(), tc.wantLogSubstring)
+			}
+		})
 	}
 }

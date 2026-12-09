@@ -70,6 +70,7 @@ func TestBuild(t *testing.T) {
 		wantExitCode      int // 0 if unspecified
 		wantCommands      []string
 		doNotWantCommands []string
+		wantLogSubstring  string
 		files             map[string]string
 		wantLockFile      buildermetadata.MetadataValue // not checked if empty
 	}{
@@ -175,6 +176,59 @@ func TestBuild(t *testing.T) {
 				"node_modules/index.js": "",
 			},
 		},
+		{
+			name: "monorepo turbo missing bin falls back to root build",
+			envs: []string{
+				nodejs.EnvWebFrameworks + "=true",
+				"X_GOOGLE_RELEASE_TRACK=ALPHA",
+				nodejs.EnvWebAdapterActive + "=true",
+				nodejs.EnvMonorepoCommand + "=turbo",
+				nodejs.EnvMonorepoProject + "=web",
+				nodejs.EnvMonorepoBuildArgs + "=--filter=web,--env-mode=loose",
+			},
+			mocks: []*mockprocess.Mock{
+				mockprocess.New(`^npm --version$`, mockprocess.WithStdout("0.0.0")),
+			},
+			files: map[string]string{
+				"package.json":      `{"scripts":{"build":"npx turbo run build"}}`,
+				"package-lock.json": `{}`,
+			},
+			wantCommands: []string{
+				"npm install.*NODE_ENV=development",
+				"npm run build",
+			},
+			doNotWantCommands: []string{
+				"node_modules/.bin/turbo run build",
+			},
+			wantLogSubstring: `falling back to root build script "npm run build"`,
+		},
+		{
+			name: "monorepo turbo present bin runs turbo",
+			envs: []string{
+				"GOOGLE_VENDOR_NPM_DEPENDENCIES=true",
+				nodejs.EnvWebFrameworks + "=true",
+				"X_GOOGLE_RELEASE_TRACK=ALPHA",
+				nodejs.EnvWebAdapterActive + "=true",
+				nodejs.EnvMonorepoCommand + "=turbo",
+				nodejs.EnvMonorepoProject + "=web",
+				nodejs.EnvMonorepoBuildArgs + "=--filter=web,--env-mode=loose",
+			},
+			mocks: []*mockprocess.Mock{
+				mockprocess.New(`^npm --version$`, mockprocess.WithStdout("0.0.0")),
+			},
+			files: map[string]string{
+				"package.json":            `{"scripts":{"build":"turbo run build"}}`,
+				"package-lock.json":       `{}`,
+				"node_modules/.bin/turbo": "",
+			},
+			wantCommands: []string{
+				"npm rebuild",
+				"node_modules/.bin/turbo run build --filter=web --env-mode=loose",
+			},
+			doNotWantCommands: []string{
+				"npm run build",
+			},
+		},
 	}
 
 	for _, tc := range testCases {
@@ -212,6 +266,10 @@ func TestBuild(t *testing.T) {
 				if got := result.MetadataAdded()[buildermetadata.LockFile]; got != tc.wantLockFile {
 					t.Errorf("LockFile metadata = %q, want %q", got, tc.wantLockFile)
 				}
+			}
+
+			if tc.wantLogSubstring != "" && !strings.Contains(result.Output, tc.wantLogSubstring) {
+				t.Errorf("%s: build output = %q, want substring %q", tc.name, result.Output, tc.wantLogSubstring)
 			}
 		})
 	}

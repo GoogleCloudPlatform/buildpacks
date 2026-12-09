@@ -155,6 +155,7 @@ func pnpmInstallModules(ctx *gcp.Context, pjs *nodejs.PackageJSON) error {
 		return gcp.UserErrorf("installing pnpm dependencies: %w", err)
 	}
 	if len(buildCmds) > 0 {
+		buildCmds = nodejs.ResolveMonorepoBuildCommands(ctx, pjs, "pnpm", buildCmds)
 		// If there are multiple build scripts to run, run them one-by-one so the logs are
 		// easier to understand.
 		for _, cmd := range buildCmds {

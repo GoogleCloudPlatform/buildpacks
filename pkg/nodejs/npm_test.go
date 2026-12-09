@@ -15,10 +15,13 @@
 package nodejs
 
 import (
+	"bytes"
 	"encoding/json"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"google3/security/safeopen/safeopen"
@@ -952,6 +955,69 @@ func TestDetermineBuildCommandsWebFrameworks(t *testing.T) {
 			},
 			wantCmds: []string{"npm run build"},
 		},
+		{
+			name:        "custom_safe_monorepo_command_builds_bin_command",
+			pkgTool:     "npm",
+			rootPkgJSON: `{"private":true,"scripts":{"build":"root-build"}}`,
+			envs: map[string]string{
+				EnvWebFrameworks:    "true",
+				env.ReleaseTrack:    "ALPHA",
+				EnvWebAdapterActive: "true",
+				EnvMonorepoCommand:  "lerna",
+			},
+			wantCmds: []string{"node_modules/.bin/lerna run build"},
+		},
+		{
+			name:        "unsafe_monorepo_command_traversal_with_spaces_falls_back_to_root",
+			pkgTool:     "npm",
+			rootPkgJSON: `{"private":true,"scripts":{"build":"root-build"}}`,
+			envs: map[string]string{
+				EnvWebFrameworks:    "true",
+				env.ReleaseTrack:    "ALPHA",
+				EnvWebAdapterActive: "true",
+				EnvMonorepoCommand:  "../../script.sh --flag",
+			},
+			wantCmds: []string{"npm run build"},
+		},
+		{
+			name:        "unsafe_monorepo_command_spaces_flag_injection_falls_back_to_root",
+			pkgTool:     "npm",
+			rootPkgJSON: `{"private":true,"scripts":{"build":"root-build"}}`,
+			envs: map[string]string{
+				EnvWebFrameworks:    "true",
+				env.ReleaseTrack:    "ALPHA",
+				EnvWebAdapterActive: "true",
+				EnvMonorepoCommand:  "turbo --evil",
+			},
+			wantCmds: []string{"npm run build"},
+		},
+		{
+			name:        "unsafe_monorepo_command_dot_under_yarn_pnp_falls_back_to_root",
+			pkgTool:     "yarn",
+			rootPkgJSON: `{"private":true,"scripts":{"build":"root-build"}}`,
+			files: map[string]string{
+				".pnp.cjs": "",
+			},
+			envs: map[string]string{
+				EnvWebFrameworks:    "true",
+				env.ReleaseTrack:    "ALPHA",
+				EnvWebAdapterActive: "true",
+				EnvMonorepoCommand:  ".",
+			},
+			wantCmds: []string{"yarn run build"},
+		},
+		{
+			name:        "unsafe_monorepo_command_leading_dash_falls_back_to_root",
+			pkgTool:     "npm",
+			rootPkgJSON: `{"private":true,"scripts":{"build":"root-build"}}`,
+			envs: map[string]string{
+				EnvWebFrameworks:    "true",
+				env.ReleaseTrack:    "ALPHA",
+				EnvWebAdapterActive: "true",
+				EnvMonorepoCommand:  "-rf",
+			},
+			wantCmds: []string{"npm run build"},
+		},
 	}
 
 	for _, tc := range testCases {
@@ -1002,6 +1068,370 @@ func TestDetermineBuildCommandsWebFrameworks(t *testing.T) {
 			}
 			if gotCustom != tc.wantCustom {
 				t.Errorf("DetermineBuildCommands(%v, %q) isCustomBuild = %v, want %v", pkgJSON, tc.pkgTool, gotCustom, tc.wantCustom)
+			}
+		})
+	}
+}
+
+func TestDetermineBuildCommandsWebFrameworksBuildableContainment(t *testing.T) {
+	rootDir := t.TempDir()
+	outsideDir := t.TempDir()
+
+	files := map[string]string{
+		filepath.Join(outsideDir, "package.json"):           `{"name":"outside","scripts":{"build":"next build"}}`,
+		filepath.Join(rootDir, "apps/web/package.json"):     `{"name":"@repo/web","scripts":{"build":"next build"}}`,
+		filepath.Join(rootDir, "apps/my web/package.json"):  `{"name":"my-web","scripts":{"build":"next build"}}`,
+		filepath.Join(rootDir, "-flagdir/package.json"):     `{"name":"flagdir","scripts":{"build":"next build"}}`,
+		filepath.Join(rootDir, "apps/badname/package.json"): `{"name":"web --evil","scripts":{"build":"next build"}}`,
+	}
+	for full, content := range files {
+		if err := os.MkdirAll(filepath.Dir(full), 0755); err != nil {
+			t.Fatalf("os.MkdirAll(%q) failed: %v", filepath.Dir(full), err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0644); err != nil {
+			t.Fatalf("os.WriteFile(%q) failed: %v", full, err)
+		}
+	}
+	symlinks := map[string]string{
+		"escape_dir": outsideDir,
+		"root_link":  ".",
+		"apps/link":  "web",
+	}
+	for link, target := range symlinks {
+		if err := os.Symlink(target, filepath.Join(rootDir, link)); err != nil {
+			t.Fatalf("os.Symlink(%q, %q) failed: %v", target, link, err)
+		}
+	}
+
+	origWorkDir, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("os.Getwd() failed: %v", err)
+	}
+	if err := os.Chdir(rootDir); err != nil {
+		t.Fatalf("os.Chdir(%q) failed: %v", rootDir, err)
+	}
+	t.Cleanup(func() {
+		_ = os.Chdir(origWorkDir)
+	})
+
+	relOutside, err := filepath.Rel(rootDir, outsideDir)
+	if err != nil {
+		t.Fatalf("filepath.Rel(%q, %q) failed: %v", rootDir, outsideDir, err)
+	}
+
+	rootPJS := &PackageJSON{
+		Scripts: map[string]string{"build": "root-build"},
+	}
+
+	testCases := []struct {
+		name      string
+		pkgTool   string
+		buildable string
+		wantCmds  []string
+	}{
+		{name: "parent_traversal_falls_back_to_root", pkgTool: "npm", buildable: relOutside, wantCmds: []string{"npm run build"}},
+		{name: "nested_dot_dot_escaping_root_falls_back_to_root", pkgTool: "pnpm", buildable: filepath.Join("apps", "..", relOutside), wantCmds: []string{"pnpm run build"}},
+		{name: "absolute_path_falls_back_to_root", pkgTool: "npm", buildable: filepath.Join(rootDir, "apps/web"), wantCmds: []string{"npm run build"}},
+		{name: "escaping_symlink_falls_back_to_root", pkgTool: "npm", buildable: "escape_dir", wantCmds: []string{"npm run build"}},
+		{name: "dot_falls_back_to_root", pkgTool: "npm", buildable: ".", wantCmds: []string{"npm run build"}},
+		{name: "dot_slash_falls_back_to_root", pkgTool: "npm", buildable: "./", wantCmds: []string{"npm run build"}},
+		{name: "symlink_to_root_falls_back_to_root", pkgTool: "npm", buildable: "root_link", wantCmds: []string{"npm run build"}},
+		{name: "symlink_inside_root_targets_workspace", pkgTool: "npm", buildable: "apps/link", wantCmds: []string{"npm run build -w apps/link"}},
+		{name: "whitespace_in_buildable_falls_back_to_root", pkgTool: "npm", buildable: "apps/my web", wantCmds: []string{"npm run build"}},
+		{name: "leading_dash_in_buildable_falls_back_to_root", pkgTool: "npm", buildable: "-flagdir", wantCmds: []string{"npm run build"}},
+		{name: "yarn_unsafe_package_name_falls_back_to_cwd", pkgTool: "yarn", buildable: "apps/badname", wantCmds: []string{"yarn --cwd apps/badname run build"}},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(EnvWebFrameworks, "true")
+			t.Setenv(env.ReleaseTrack, "ALPHA")
+			t.Setenv(EnvWebAdapterActive, "true")
+			t.Setenv(env.XGoogleTargetPlatform, "")
+			t.Setenv(EnvMonorepoCommand, "")
+			t.Setenv(env.Buildable, tc.buildable)
+
+			gotCmds, gotCustom := DetermineBuildCommands(rootPJS, tc.pkgTool)
+			if diff := cmp.Diff(tc.wantCmds, gotCmds); diff != "" {
+				t.Errorf("%s: DetermineBuildCommands(rootPJS, %q) with %s=%q diff (-want +got):\n%s", tc.name, tc.pkgTool, env.Buildable, tc.buildable, diff)
+			}
+			if gotCustom {
+				t.Errorf("%s: DetermineBuildCommands(rootPJS, %q) isCustomBuild = true, want false", tc.name, tc.pkgTool)
+			}
+		})
+	}
+}
+
+func TestResolveMonorepoBuildCommands(t *testing.T) {
+	turboCmd := []string{"node_modules/.bin/turbo run build --filter=web --env-mode=loose"}
+	nxCmd := []string{"node_modules/.bin/nx run web:build"}
+	rootBuild := &PackageJSON{Scripts: map[string]string{"build": "turbo run build"}}
+
+	testCases := []struct {
+		name             string
+		pkgTool          string
+		monorepoCmd      string
+		rootPJS          *PackageJSON
+		files            map[string]string
+		dirs             []string
+		symlinks         map[string]string
+		envOverrides     map[string]string
+		inCmds           []string
+		wantCmds         []string
+		wantWarnContains string
+	}{
+		{
+			name:        "turbo_bin_present_keeps_command",
+			pkgTool:     "npm",
+			monorepoCmd: "turbo",
+			rootPJS:     rootBuild,
+			files:       map[string]string{"node_modules/.bin/turbo": ""},
+			inCmds:      turboCmd,
+			wantCmds:    turboCmd,
+		},
+		{
+			name:        "turbo_bin_valid_symlink_keeps_command",
+			pkgTool:     "pnpm",
+			monorepoCmd: "turbo",
+			rootPJS:     rootBuild,
+			files:       map[string]string{"node_modules/turbo/bin/turbo": ""},
+			symlinks:    map[string]string{"node_modules/.bin/turbo": "../turbo/bin/turbo"},
+			inCmds:      turboCmd,
+			wantCmds:    turboCmd,
+		},
+		{
+			name:        "nx_bin_present_keeps_command",
+			pkgTool:     "npm",
+			monorepoCmd: "nx",
+			rootPJS:     rootBuild,
+			files:       map[string]string{"node_modules/.bin/nx": ""},
+			inCmds:      nxCmd,
+			wantCmds:    nxCmd,
+		},
+		{
+			name:             "turbo_bin_missing_falls_back_to_root_build",
+			pkgTool:          "pnpm",
+			monorepoCmd:      "turbo",
+			rootPJS:          rootBuild,
+			inCmds:           turboCmd,
+			wantCmds:         []string{"pnpm run build"},
+			wantWarnContains: `falling back to root build script "pnpm run build"`,
+		},
+		{
+			name:             "nx_bin_missing_falls_back_to_root_build",
+			pkgTool:          "npm",
+			monorepoCmd:      "nx",
+			rootPJS:          rootBuild,
+			inCmds:           nxCmd,
+			wantCmds:         []string{"npm run build"},
+			wantWarnContains: `falling back to root build script "npm run build"`,
+		},
+		{
+			name:             "broken_symlink_falls_back_to_root_build",
+			pkgTool:          "npm",
+			monorepoCmd:      "turbo",
+			rootPJS:          rootBuild,
+			symlinks:         map[string]string{"node_modules/.bin/turbo": "../turbo/missing"},
+			inCmds:           turboCmd,
+			wantCmds:         []string{"npm run build"},
+			wantWarnContains: "was not found at node_modules/.bin/turbo",
+		},
+		{
+			name:             "bin_is_directory_falls_back_to_root_build",
+			pkgTool:          "bun",
+			monorepoCmd:      "turbo",
+			rootPJS:          rootBuild,
+			dirs:             []string{"node_modules/.bin/turbo"},
+			inCmds:           turboCmd,
+			wantCmds:         []string{"bun run build"},
+			wantWarnContains: `falling back to root build script "bun run build"`,
+		},
+		{
+			name:             "turbo_bin_missing_and_no_root_build_skips_build",
+			pkgTool:          "npm",
+			monorepoCmd:      "turbo",
+			rootPJS:          &PackageJSON{Name: "monorepo"},
+			inCmds:           turboCmd,
+			wantCmds:         []string{},
+			wantWarnContains: "root package.json has no build script; skipping build",
+		},
+		{
+			name:             "turbo_bin_missing_and_empty_root_build_skips_build",
+			pkgTool:          "yarn",
+			monorepoCmd:      "turbo",
+			rootPJS:          &PackageJSON{Scripts: map[string]string{"build": "   "}},
+			inCmds:           turboCmd,
+			wantCmds:         []string{},
+			wantWarnContains: "root package.json has no build script; skipping build",
+		},
+		{
+			name:        "yarn_pnp_cjs_preserves_yarn_command",
+			pkgTool:     "yarn",
+			monorepoCmd: "turbo",
+			rootPJS:     rootBuild,
+			files:       map[string]string{".pnp.cjs": ""},
+			inCmds:      []string{"yarn turbo run build --filter=web --env-mode=loose"},
+			wantCmds:    []string{"yarn turbo run build --filter=web --env-mode=loose"},
+		},
+		{
+			name:        "yarn_pnp_js_rewrites_bin_prefix_after_install",
+			pkgTool:     "yarn",
+			monorepoCmd: "nx",
+			rootPJS:     rootBuild,
+			files:       map[string]string{".pnp.js": ""},
+			inCmds:      nxCmd,
+			wantCmds:    []string{"yarn nx run web:build"},
+		},
+		{
+			name:        "custom_gcp_build_is_unchanged",
+			pkgTool:     "npm",
+			monorepoCmd: "turbo",
+			rootPJS:     &PackageJSON{Scripts: map[string]string{"gcp-build": "custom", "build": "next build"}},
+			inCmds:      []string{"npm run gcp-build"},
+			wantCmds:    []string{"npm run gcp-build"},
+		},
+		{
+			name:         "apphosting_build_env_is_unchanged",
+			pkgTool:      "npm",
+			monorepoCmd:  "turbo",
+			rootPJS:      rootBuild,
+			envOverrides: map[string]string{AppHostingBuildEnv: "node_modules/.bin/turbo run build"},
+			inCmds:       []string{"node_modules/.bin/turbo run build"},
+			wantCmds:     []string{"node_modules/.bin/turbo run build"},
+		},
+		{
+			name:         "gate_off_is_unchanged",
+			pkgTool:      "npm",
+			monorepoCmd:  "turbo",
+			rootPJS:      rootBuild,
+			envOverrides: map[string]string{EnvWebFrameworks: "false"},
+			inCmds:       turboCmd,
+			wantCmds:     turboCmd,
+		},
+		{
+			name:             "traversal_monorepo_command_falls_back_to_root_build",
+			pkgTool:          "npm",
+			monorepoCmd:      "../../script.sh",
+			rootPJS:          rootBuild,
+			files:            map[string]string{"script.sh": ""},
+			inCmds:           []string{"node_modules/.bin/../../script.sh run build"},
+			wantCmds:         []string{"npm run build"},
+			wantWarnContains: `falling back to root build script "npm run build"`,
+		},
+		{
+			name:             "traversal_with_spaces_monorepo_command_falls_back_to_root_build",
+			pkgTool:          "npm",
+			monorepoCmd:      "../../script.sh --flag",
+			rootPJS:          rootBuild,
+			files:            map[string]string{"script.sh": ""},
+			inCmds:           []string{"node_modules/.bin/../../script.sh --flag run build"},
+			wantCmds:         []string{"npm run build"},
+			wantWarnContains: "is not a safe binary name",
+		},
+		{
+			name:             "spaces_flag_injection_monorepo_command_falls_back_to_root_build",
+			pkgTool:          "npm",
+			monorepoCmd:      "turbo --evil",
+			rootPJS:          rootBuild,
+			files:            map[string]string{"node_modules/.bin/turbo": ""},
+			inCmds:           []string{"node_modules/.bin/turbo --evil run build"},
+			wantCmds:         []string{"npm run build"},
+			wantWarnContains: "is not a safe binary name",
+		},
+		{
+			name:             "dot_monorepo_command_under_yarn_pnp_falls_back_to_root_build",
+			pkgTool:          "yarn",
+			monorepoCmd:      ".",
+			rootPJS:          rootBuild,
+			files:            map[string]string{".pnp.cjs": ""},
+			inCmds:           []string{"node_modules/.bin/. run build"},
+			wantCmds:         []string{"yarn run build"},
+			wantWarnContains: "is not a safe binary name",
+		},
+		{
+			name:             "dot_monorepo_command_yarn_pnp_prefixed_falls_back_to_root_build",
+			pkgTool:          "yarn",
+			monorepoCmd:      ".",
+			rootPJS:          rootBuild,
+			files:            map[string]string{".pnp.cjs": ""},
+			inCmds:           []string{"yarn . run build"},
+			wantCmds:         []string{"yarn run build"},
+			wantWarnContains: "is not a safe binary name",
+		},
+		{
+			name:             "leading_dash_monorepo_command_falls_back_to_root_build",
+			pkgTool:          "yarn",
+			monorepoCmd:      "-rf",
+			rootPJS:          rootBuild,
+			files:            map[string]string{".pnp.js": ""},
+			inCmds:           []string{"node_modules/.bin/-rf run build"},
+			wantCmds:         []string{"yarn run build"},
+			wantWarnContains: "is not a safe binary name",
+		},
+		{
+			name:             "unsafe_monorepo_command_and_no_root_build_skips_build",
+			pkgTool:          "npm",
+			monorepoCmd:      "turbo --evil",
+			rootPJS:          &PackageJSON{Name: "monorepo"},
+			inCmds:           []string{"node_modules/.bin/turbo --evil run build"},
+			wantCmds:         []string{},
+			wantWarnContains: "root package.json has no build script; skipping build",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			rootDir := t.TempDir()
+			for rel, content := range tc.files {
+				full := filepath.Join(rootDir, rel)
+				if err := os.MkdirAll(filepath.Dir(full), 0755); err != nil {
+					t.Fatalf("os.MkdirAll(%q) failed: %v", filepath.Dir(full), err)
+				}
+				if err := os.WriteFile(full, []byte(content), 0644); err != nil {
+					t.Fatalf("os.WriteFile(%q) failed: %v", full, err)
+				}
+			}
+			for _, rel := range tc.dirs {
+				if err := os.MkdirAll(filepath.Join(rootDir, rel), 0755); err != nil {
+					t.Fatalf("os.MkdirAll(%q) failed: %v", rel, err)
+				}
+			}
+			for link, target := range tc.symlinks {
+				full := filepath.Join(rootDir, link)
+				if err := os.MkdirAll(filepath.Dir(full), 0755); err != nil {
+					t.Fatalf("os.MkdirAll(%q) failed: %v", filepath.Dir(full), err)
+				}
+				if err := os.Symlink(target, full); err != nil {
+					t.Fatalf("os.Symlink(%q, %q) failed: %v", target, full, err)
+				}
+			}
+
+			t.Setenv(EnvWebFrameworks, "true")
+			t.Setenv(env.ReleaseTrack, "ALPHA")
+			t.Setenv(EnvWebAdapterActive, "true")
+			t.Setenv(env.XGoogleTargetPlatform, "")
+			t.Setenv(EnvMonorepoCommand, tc.monorepoCmd)
+			for k, v := range tc.envOverrides {
+				t.Setenv(k, v)
+			}
+
+			var logBuf bytes.Buffer
+			ctx := gcpbuildpack.NewContext(
+				gcpbuildpack.WithApplicationRoot(rootDir),
+				gcpbuildpack.WithLogger(log.New(&logBuf, "", 0)),
+			)
+
+			got := ResolveMonorepoBuildCommands(ctx, tc.rootPJS, tc.pkgTool, tc.inCmds)
+			if diff := cmp.Diff(tc.wantCmds, got); diff != "" {
+				t.Errorf("%s: ResolveMonorepoBuildCommands(..., %q, %v) diff (-want +got):\n%s", tc.name, tc.pkgTool, tc.inCmds, diff)
+			}
+			logs := logBuf.String()
+			if tc.wantWarnContains != "" {
+				if !strings.Contains(logs, tc.wantWarnContains) {
+					t.Errorf("%s: logs = %q, want substring %q", tc.name, logs, tc.wantWarnContains)
+				}
+			} else if strings.Contains(logs, "WARNING:") {
+				t.Errorf("%s: unexpected warning in logs: %q", tc.name, logs)
 			}
 		})
 	}
