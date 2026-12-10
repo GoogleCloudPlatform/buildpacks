@@ -19,14 +19,17 @@ import (
 	"encoding/json"
 	"log"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	buildpacktest "github.com/GoogleCloudPlatform/buildpacks/internal/buildpacktest"
 	"github.com/GoogleCloudPlatform/buildpacks/internal/mockprocess"
+	"github.com/GoogleCloudPlatform/buildpacks/pkg/env"
 	gcp "github.com/GoogleCloudPlatform/buildpacks/pkg/gcpbuildpack"
 	"github.com/GoogleCloudPlatform/buildpacks/pkg/nodejs"
+	"github.com/google/go-cmp/cmp"
 )
 
 func TestDetect(t *testing.T) {
@@ -191,5 +194,218 @@ func TestPnpmInstallModulesMonorepoFallback(t *testing.T) {
 				t.Errorf("%s: logs = %q, want substring %q", tc.name, logBuf.String(), tc.wantLogSubstring)
 			}
 		})
+	}
+}
+
+func TestPNPMInstallModulesPruning(t *testing.T) {
+	const (
+		rootBuildPkgJSON = `{"name":"app","scripts":{"build":"next build"},"devDependencies":{"typescript":"^5.7.0"}}`
+		webPkgJSON       = `{"name":"web","scripts":{"build":"next build"},"dependencies":{"next":"16.4.3"}}`
+		workspaceYAML    = "packages:\n  - \"apps/*\"\n  - \"packages/*\"\n"
+	)
+	webAdapterEnvs := map[string]string{
+		nodejs.EnvWebFrameworks:    "true",
+		env.ReleaseTrack:           "ALPHA",
+		nodejs.EnvWebAdapterActive: "true",
+	}
+
+	testCases := []struct {
+		name     string
+		files    map[string]string
+		envs     map[string]string
+		wantCmds []string
+	}{
+		{
+			name: "pnpm_workspace_with_web_adapter_and_buildable_skips_prune",
+			files: map[string]string{
+				"package.json":          `{"name":"ws-pnpm","private":true,"devDependencies":{"typescript":"^5.7.0"}}`,
+				"pnpm-workspace.yaml":   workspaceYAML,
+				"apps/web/package.json": webPkgJSON,
+			},
+			envs: map[string]string{
+				nodejs.EnvWebFrameworks:    "true",
+				env.ReleaseTrack:           "ALPHA",
+				nodejs.EnvWebAdapterActive: "true",
+				env.Buildable:              "apps/web",
+			},
+			wantCmds: []string{"pnpm install", "pnpm --filter ./apps/web run build"},
+		},
+		{
+			name: "pnpm_turbo_workspace_with_web_adapter_skips_prune",
+			files: map[string]string{
+				"package.json":          `{"name":"monorepo-pnpm-turbo","private":true,"scripts":{"build":"turbo run build"},"devDependencies":{"turbo":"^2.0.0"}}`,
+				"pnpm-workspace.yaml":   workspaceYAML,
+				"turbo.json":            `{"tasks":{"build":{}}}`,
+				"apps/web/package.json": webPkgJSON,
+			},
+			envs: map[string]string{
+				nodejs.EnvWebFrameworks:    "true",
+				env.ReleaseTrack:           "ALPHA",
+				nodejs.EnvWebAdapterActive: "true",
+				env.Buildable:              "apps/web",
+			},
+			wantCmds: []string{"pnpm install", "pnpm run build"},
+		},
+		{
+			name: "pnpm_turbo_workspace_with_monorepo_command_skips_prune",
+			files: map[string]string{
+				"package.json":            `{"name":"monorepo-pnpm-turbo","private":true,"devDependencies":{"turbo":"^2.0.0"}}`,
+				"pnpm-workspace.yaml":     workspaceYAML,
+				"turbo.json":              `{"tasks":{"build":{}}}`,
+				"apps/web/package.json":   webPkgJSON,
+				"node_modules/.bin/turbo": "#!/bin/sh\n",
+			},
+			envs: map[string]string{
+				nodejs.EnvWebFrameworks:     "true",
+				env.ReleaseTrack:            "ALPHA",
+				nodejs.EnvWebAdapterActive:  "true",
+				nodejs.EnvMonorepoCommand:   "turbo",
+				nodejs.EnvMonorepoProject:   "web",
+				nodejs.EnvMonorepoBuildArgs: "--filter=web,--env-mode=loose",
+				env.Buildable:               "apps/web",
+			},
+			wantCmds: []string{"pnpm install", "node_modules/.bin/turbo run build --filter=web --env-mode=loose"},
+		},
+		{
+			name: "pnpm_workspace_root_app_with_web_adapter_skips_prune",
+			files: map[string]string{
+				"package.json":        rootBuildPkgJSON,
+				"pnpm-workspace.yaml": "packages:\n  - \"packages/*\"\n",
+			},
+			envs:     webAdapterEnvs,
+			wantCmds: []string{"pnpm install", "pnpm run build"},
+		},
+		{
+			name: "pnpm_workspace_malformed_yaml_with_web_adapter_skips_prune",
+			files: map[string]string{
+				"package.json":        rootBuildPkgJSON,
+				"pnpm-workspace.yaml": "packages: [unclosed\n",
+			},
+			envs:     webAdapterEnvs,
+			wantCmds: []string{"pnpm install", "pnpm run build"},
+		},
+		{
+			name:     "single_package_pnpm_with_web_adapter_still_prunes",
+			files:    map[string]string{"package.json": rootBuildPkgJSON},
+			envs:     webAdapterEnvs,
+			wantCmds: []string{"pnpm install", "pnpm run build", "pnpm prune --prod"},
+		},
+		{
+			name: "single_package_pnpm_with_config_only_workspace_yaml_still_prunes",
+			files: map[string]string{
+				"package.json":        rootBuildPkgJSON,
+				"pnpm-workspace.yaml": "onlyBuiltDependencies:\n  - esbuild\n",
+			},
+			envs:     webAdapterEnvs,
+			wantCmds: []string{"pnpm install", "pnpm run build", "pnpm prune --prod"},
+		},
+		{
+			name: "pnpm_workspace_with_web_frameworks_disabled_still_prunes",
+			files: map[string]string{
+				"package.json":        rootBuildPkgJSON,
+				"pnpm-workspace.yaml": workspaceYAML,
+			},
+			envs:     map[string]string{nodejs.EnvWebFrameworks: "", nodejs.EnvWebAdapterActive: "true"},
+			wantCmds: []string{"pnpm install", "pnpm run build", "pnpm prune --prod"},
+		},
+		{
+			name: "pnpm_workspace_with_web_adapter_inactive_still_prunes",
+			files: map[string]string{
+				"package.json":        rootBuildPkgJSON,
+				"pnpm-workspace.yaml": workspaceYAML,
+			},
+			envs: map[string]string{
+				nodejs.EnvWebFrameworks:    "true",
+				env.ReleaseTrack:           "ALPHA",
+				nodejs.EnvWebAdapterActive: "",
+			},
+			wantCmds: []string{"pnpm install", "pnpm run build", "pnpm prune --prod"},
+		},
+		{
+			name:  "single_package_pnpm_with_explicit_node_env_skips_prune",
+			files: map[string]string{"package.json": rootBuildPkgJSON},
+			envs: map[string]string{
+				nodejs.EnvNodeEnv:          nodejs.EnvDevelopment,
+				nodejs.EnvWebFrameworks:    "true",
+				env.ReleaseTrack:           "ALPHA",
+				nodejs.EnvWebAdapterActive: "true",
+			},
+			wantCmds: []string{"pnpm install", "pnpm run build"},
+		},
+		{
+			name:     "pnpm_app_on_fah_skips_prune",
+			files:    map[string]string{"package.json": rootBuildPkgJSON},
+			envs:     map[string]string{env.XGoogleTargetPlatform: env.TargetPlatformFAH},
+			wantCmds: []string{"pnpm install", "pnpm run build"},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			appDir := t.TempDir()
+			for rel, content := range tc.files {
+				full := filepath.Join(appDir, rel)
+				if err := os.MkdirAll(filepath.Dir(full), 0755); err != nil {
+					t.Fatalf("os.MkdirAll(%q) failed: %v", filepath.Dir(full), err)
+				}
+				if err := os.WriteFile(full, []byte(content), 0644); err != nil {
+					t.Fatalf("os.WriteFile(%q) failed: %v", full, err)
+				}
+			}
+
+			origWorkDir, err := os.Getwd()
+			if err != nil {
+				t.Fatalf("os.Getwd() failed: %v", err)
+			}
+			if err := os.Chdir(appDir); err != nil {
+				t.Fatalf("os.Chdir(%q) failed: %v", appDir, err)
+			}
+			t.Cleanup(func() { _ = os.Chdir(origWorkDir) })
+
+			for _, key := range []string{
+				nodejs.EnvNodeEnv, nodejs.EnvWebFrameworks, nodejs.EnvWebAdapterActive,
+				nodejs.EnvMonorepoCommand, nodejs.EnvMonorepoProject, nodejs.EnvMonorepoBuildArgs,
+				nodejs.AppHostingBuildEnv, nodejs.GoogleNodeRunScriptsEnv,
+				env.ReleaseTrack, env.XGoogleTargetPlatform, env.Buildable,
+				// Cleared directly because WebFrameworksEnabled still checks
+				// GOOGLE_DEVMODE, while env.DevMode is deprecated.
+				"GOOGLE_DEVMODE", env.DevSync, env.XGoogleDevSyncActivated,
+			} {
+				unsetEnvForTest(t, key)
+			}
+			for k, v := range tc.envs {
+				t.Setenv(k, v)
+			}
+
+			var gotCmds []string
+			execCmd := func(name string, args ...string) *exec.Cmd {
+				gotCmds = append(gotCmds, strings.Join(append([]string{name}, args...), " "))
+				return exec.Command("true")
+			}
+
+			ctx := gcp.NewContext(gcp.WithApplicationRoot(appDir), gcp.WithExecCmd(execCmd))
+			pjs, err := nodejs.ReadPackageJSONIfExists(appDir)
+			if err != nil {
+				t.Fatalf("ReadPackageJSONIfExists(%q) failed: %v", appDir, err)
+			}
+			if err := pnpmInstallModules(ctx, pjs); err != nil {
+				t.Fatalf("pnpmInstallModules() unexpected error: %v", err)
+			}
+			if diff := cmp.Diff(tc.wantCmds, gotCmds); diff != "" {
+				t.Errorf("pnpmInstallModules() executed commands mismatch (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+func unsetEnvForTest(t *testing.T, key string) {
+	t.Helper()
+	if val, ok := os.LookupEnv(key); ok {
+		t.Cleanup(func() {
+			_ = os.Setenv(key, val)
+		})
+		if err := os.Unsetenv(key); err != nil {
+			t.Fatalf("os.Unsetenv(%q) failed: %v", key, err)
+		}
 	}
 }

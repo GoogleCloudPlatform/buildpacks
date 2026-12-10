@@ -511,3 +511,82 @@ func mockTarballWithFiles(t *testing.T, files map[string]string) []byte {
 	gw.Close()
 	return buf.Bytes()
 }
+
+func TestHasPNPMWorkspacePackages(t *testing.T) {
+	testCases := []struct {
+		name      string
+		content   string
+		writeFile bool
+		emptyRoot bool
+		want      bool
+		wantErr   bool
+	}{
+		{name: "empty_root_dir", emptyRoot: true},
+		{name: "no_workspace_file"},
+		{
+			name:      "standard_workspace_packages",
+			writeFile: true,
+			content:   "packages:\n  - \"apps/*\"\n  - \"packages/*\"\n",
+			want:      true,
+		},
+		{
+			name:      "relative_dot_slash_package_pattern",
+			writeFile: true,
+			content:   "packages:\n  - \"./apps/*\"\n",
+			want:      true,
+		},
+		{
+			name:      "exclusion_and_subpackage_pattern",
+			writeFile: true,
+			content:   "packages:\n  - \"!**/test/**\"\n  - \"packages/*\"\n",
+			want:      true,
+		},
+		{
+			name:      "config_only_without_packages",
+			writeFile: true,
+			content:   "onlyBuiltDependencies:\n  - esbuild\n",
+		},
+		{
+			name:      "empty_packages_list",
+			writeFile: true,
+			content:   "packages: []\n",
+		},
+		{
+			name:      "only_root_dot_and_exclusions",
+			writeFile: true,
+			content:   "packages:\n  - \".\"\n  - \"./\"\n  - \"!**/test/**\"\n  - \"\"\n",
+		},
+		{
+			name:      "empty_file",
+			writeFile: true,
+		},
+		{
+			name:      "malformed_yaml",
+			writeFile: true,
+			content:   "packages: [unclosed\n",
+			wantErr:   true,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			var rootDir string
+			if !tc.emptyRoot {
+				rootDir = t.TempDir()
+				if tc.writeFile {
+					if err := os.WriteFile(filepath.Join(rootDir, PNPMWorkspace), []byte(tc.content), 0644); err != nil {
+						t.Fatalf("os.WriteFile(%s) failed: %v", PNPMWorkspace, err)
+					}
+				}
+			}
+
+			got, err := HasPNPMWorkspacePackages(rootDir)
+			if gotErr := err != nil; gotErr != tc.wantErr {
+				t.Fatalf("HasPNPMWorkspacePackages(%q) error = %v, wantErr %t", rootDir, err, tc.wantErr)
+			}
+			if got != tc.want {
+				t.Errorf("HasPNPMWorkspacePackages(%q) = %t, want %t", rootDir, got, tc.want)
+			}
+		})
+	}
+}

@@ -28,7 +28,9 @@ go_test(
     deps = [
         "//internal/buildpacktest",
         "//internal/mockprocess",
+        "//pkg/env",
         "//pkg/gcpbuildpack",
         "//pkg/nodejs",
+        "@com_github_google_go-cmp//cmp:go_default_library",
     ],
 )

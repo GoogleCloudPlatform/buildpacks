@@ -171,7 +171,7 @@ func pnpmInstallModules(ctx *gcp.Context, pjs *nodejs.PackageJSON) error {
 			}
 		}
 	}
-	if nodejs.ShouldPrunePnpmBun(ctx, pjs, buildNodeEnv, nodeEnvPresent) {
+	if shouldPrunePNPM(ctx, pjs, buildNodeEnv, nodeEnvPresent) {
 		// If we installed dependencies with NODE_ENV=development and the user didn't explicitly set
 		// NODE_ENV we should prune the devDependencies from the final app image.
 		cmd := []string{"pnpm", "prune", "--prod"}
@@ -180,6 +180,31 @@ func pnpmInstallModules(ctx *gcp.Context, pjs *nodejs.PackageJSON) error {
 		}
 	}
 	return nil
+}
+
+func shouldPrunePNPM(ctx *gcp.Context, pjs *nodejs.PackageJSON, buildNodeEnv string, nodeEnvPresent bool) bool {
+	if !nodejs.ShouldPrunePnpmBun(ctx, pjs, buildNodeEnv, nodeEnvPresent) {
+		return false
+	}
+	if nodejs.WebAdapterActive() {
+		// In pnpm v9-v11, running `pnpm prune --prod` at the workspace root only
+		// keeps dependencies of the root package and empties workspace subpackages'
+		// node_modules directories (and `--recursive` is not supported). When the
+		// web adapter is active, project mode (`GOOGLE_WEB_PRUNE=report-only` or
+		// `false`) needs workspace subpackages' node_modules intact to resolve the
+		// framework at boot, while `GOOGLE_WEB_PRUNE=true` prunes the workspace in
+		// webbundle.
+		isWorkspace, err := nodejs.HasPNPMWorkspacePackages(ctx.ApplicationRoot())
+		if err != nil {
+			ctx.Warnf("Unable to parse %s, skipping pnpm prune while web adapter is active: %v", nodejs.PNPMWorkspace, err)
+			return false
+		}
+		if isWorkspace {
+			ctx.Logf("Skipping pnpm prune in pnpm workspace while web adapter is active.")
+			return false
+		}
+	}
+	return true
 }
 
 func installPNPM(ctx *gcp.Context, pjs *nodejs.PackageJSON) error {

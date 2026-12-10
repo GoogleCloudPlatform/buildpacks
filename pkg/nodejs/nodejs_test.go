@@ -22,6 +22,7 @@ import (
 	"testing"
 	"testing/quick"
 
+	"github.com/GoogleCloudPlatform/buildpacks/pkg/env"
 	"github.com/GoogleCloudPlatform/buildpacks/pkg/firebase/apphostingschema"
 	"github.com/google/go-cmp/cmp"
 
@@ -1284,4 +1285,58 @@ func writeTempAppFiles(t *testing.T, files map[string]string) string {
 		}
 	}
 	return dir
+}
+
+func TestShouldPrunePnpmBun(t *testing.T) {
+	pjsWithDevDeps := &PackageJSON{
+		DevDependencies: map[string]string{"typescript": "^5.0.0"},
+	}
+
+	testCases := []struct {
+		name           string
+		pjs            *PackageJSON
+		buildNodeEnv   string
+		nodeEnvPresent bool
+		envs           map[string]string
+		want           bool
+	}{
+		{name: "prunes_implicit_development_with_dev_deps", pjs: pjsWithDevDeps, buildNodeEnv: EnvDevelopment, want: true},
+		{name: "no_dev_dependencies", pjs: &PackageJSON{}, buildNodeEnv: EnvDevelopment},
+		{name: "explicit_node_env_development_retains_dev_deps", pjs: pjsWithDevDeps, buildNodeEnv: EnvDevelopment, nodeEnvPresent: true},
+		{name: "explicit_node_env_production_skips_prune", pjs: pjsWithDevDeps, buildNodeEnv: EnvProduction, nodeEnvPresent: true},
+		{name: "implicit_production_skips_prune", pjs: pjsWithDevDeps, buildNodeEnv: EnvProduction},
+		{
+			name:         "dev_sync_skips_prune",
+			pjs:          pjsWithDevDeps,
+			buildNodeEnv: EnvDevelopment,
+			envs:         map[string]string{env.XGoogleDevSyncActivated: "true", env.DevSync: "true"},
+		},
+		{
+			name:         "fah_skips_prune",
+			pjs:          pjsWithDevDeps,
+			buildNodeEnv: EnvDevelopment,
+			envs:         map[string]string{env.XGoogleTargetPlatform: env.TargetPlatformFAH},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, key := range []string{env.XGoogleDevSyncActivated, env.DevSync, env.XGoogleTargetPlatform} {
+				if val, ok := os.LookupEnv(key); ok {
+					t.Cleanup(func() { _ = os.Setenv(key, val) })
+					if err := os.Unsetenv(key); err != nil {
+						t.Fatalf("os.Unsetenv(%q) failed: %v", key, err)
+					}
+				}
+			}
+			for k, v := range tc.envs {
+				t.Setenv(k, v)
+			}
+
+			ctx := gcp.NewContext(gcp.WithApplicationRoot(t.TempDir()))
+			if got := ShouldPrunePnpmBun(ctx, tc.pjs, tc.buildNodeEnv, tc.nodeEnvPresent); got != tc.want {
+				t.Errorf("ShouldPrunePnpmBun(_, _, %q, %t) = %t, want %t", tc.buildNodeEnv, tc.nodeEnvPresent, got, tc.want)
+			}
+		})
+	}
 }

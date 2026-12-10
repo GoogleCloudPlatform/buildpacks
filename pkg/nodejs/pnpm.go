@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/GoogleCloudPlatform/buildpacks/pkg/env"
 	"github.com/GoogleCloudPlatform/buildpacks/pkg/fetch"
@@ -12,10 +13,15 @@ import (
 	"github.com/GoogleCloudPlatform/buildpacks/pkg/tooling"
 	"github.com/buildpacks/libcnb/v2"
 	"github.com/Masterminds/semver"
+	"gopkg.in/yaml.v2"
 )
 
-// PNPMInstallerCapability is the capability key for the PNPMInstaller.
-const PNPMInstallerCapability = "nodejs.PnpmInstaller"
+const (
+	// PNPMInstallerCapability is the capability key for the PNPMInstaller.
+	PNPMInstallerCapability = "nodejs.PnpmInstaller"
+	// PNPMWorkspace is the name of the pnpm workspace manifest file.
+	PNPMWorkspace = "pnpm-workspace.yaml"
+)
 
 // PNPMInstaller is an interface for installing pnpm.
 type PNPMInstaller interface {
@@ -191,4 +197,42 @@ func detectPNPMVersion(ctx *gcp.Context, pjs *PackageJSON, stackID string) (stri
 		return "", gcp.UserErrorf("finding pnpm version that matched %q: %w", requestedVersion, err)
 	}
 	return version, nil
+}
+
+type pnpmWorkspaceManifest struct {
+	Packages []string `yaml:"packages"`
+}
+
+// HasPNPMWorkspacePackages reports whether rootDir contains a
+// pnpm-workspace.yaml declaring at least one subpackage workspace pattern.
+// Patterns that are empty, exclusions ("!..."), or point only to the workspace
+// root ("." / "./") are ignored, so single-package pnpm v10+ projects that use
+// pnpm-workspace.yaml solely for configuration settings return false.
+func HasPNPMWorkspacePackages(rootDir string) (bool, error) {
+	if rootDir == "" {
+		return false, nil
+	}
+	manifestPath := filepath.Join(rootDir, PNPMWorkspace)
+	data, err := os.ReadFile(manifestPath)
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("reading %s: %w", PNPMWorkspace, err)
+	}
+	var manifest pnpmWorkspaceManifest
+	if err := yaml.Unmarshal(data, &manifest); err != nil {
+		return false, fmt.Errorf("parsing %s: %w", PNPMWorkspace, err)
+	}
+	for _, pattern := range manifest.Packages {
+		p := strings.TrimSpace(pattern)
+		if p == "" || strings.HasPrefix(p, "!") {
+			continue
+		}
+		if filepath.ToSlash(filepath.Clean(p)) == "." {
+			continue
+		}
+		return true, nil
+	}
+	return false, nil
 }
