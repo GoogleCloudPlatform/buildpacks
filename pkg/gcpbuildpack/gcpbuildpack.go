@@ -30,6 +30,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/buildpacks/pkg/buildererror"
 	"github.com/GoogleCloudPlatform/buildpacks/pkg/buildermetrics"
+	"github.com/GoogleCloudPlatform/buildpacks/pkg/builderoutput"
 	"github.com/GoogleCloudPlatform/buildpacks/pkg/env"
 	"github.com/buildpacks/libcnb/v2"
 )
@@ -87,6 +88,7 @@ type Context struct {
 	debug                    bool
 	logger                   *log.Logger
 	installedRuntimeVersions []string
+	webFramework             *builderoutput.WebFramework
 	stats                    stats
 	exiter                   Exiter
 	warnings                 []string
@@ -458,6 +460,18 @@ func (ctx *Context) InstalledRuntimeVersions() []string {
 // for versionless runtimes to provide feedback on the runtime version selected at build time.
 func (ctx *Context) AddInstalledRuntimeVersion(version string) {
 	ctx.installedRuntimeVersions = append(ctx.installedRuntimeVersions, version)
+}
+
+// MergeWebFramework records web framework telemetry for the builder output, merging non-zero fields
+// into any telemetry already set on the context.
+func (ctx *Context) MergeWebFramework(wf *builderoutput.WebFramework) {
+	ctx.webFramework = ctx.webFramework.Merge(wf)
+}
+
+// WebFramework returns a copy of the web framework telemetry recorded on the context, or nil if
+// none was set.
+func (ctx *Context) WebFramework() *builderoutput.WebFramework {
+	return ctx.webFramework.Merge(nil)
 }
 
 // AddWebProcess adds the given command as the web start process, overwriting any previous web start process.

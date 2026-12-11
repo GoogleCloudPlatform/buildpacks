@@ -46,6 +46,7 @@ func (bo BuilderOutput) JSON() ([]byte, error) {
 type BuilderOutput struct {
 	Fetch                    *FetchOutput                    `json:"fetch,omitempty"`
 	RuntimeSelection         *RuntimeSelection               `json:"runtimeSelection,omitempty"`
+	WebFramework             *WebFramework                   `json:"webFramework,omitempty"`
 	InstalledRuntimeVersions []string                        `json:"rtVersions,omitempty"`
 	Metrics                  buildermetrics.BuilderMetrics   `json:"metrics"`
 	Error                    buildererror.Error              `json:"error"`
@@ -94,6 +95,129 @@ type RuntimeSelection struct {
 	// Reason is why the runtime was not detected when Mode is RuntimeSelectionModeFallback, for
 	// example RuntimeSelectionReasonNoRuntimeDetected. It is empty otherwise.
 	Reason string `json:"reason,omitempty"`
+}
+
+// Values for WebFramework.Outcome.
+const (
+	// WebFrameworkOutcomeAdapterActive means the framework adapter was installed and configured.
+	WebFrameworkOutcomeAdapterActive = "adapter_active"
+	// WebFrameworkOutcomeStoodDown means the web framework buildpack stood down and deferred to a
+	// generic build.
+	WebFrameworkOutcomeStoodDown = "stood_down"
+)
+
+// Values for WebFramework.StandDownReason, which explain why WebFramework.Outcome is
+// WebFrameworkOutcomeStoodDown.
+const (
+	// WebFrameworkStandDownUnsupportedVersion means the detected framework version is outside the
+	// supported range.
+	WebFrameworkStandDownUnsupportedVersion = "unsupported_version"
+	// WebFrameworkStandDownCustomServer means the app uses a custom server, custom entrypoint, or
+	// Procfile.
+	WebFrameworkStandDownCustomServer = "custom_server"
+	// WebFrameworkStandDownLegacyAdapter means a conflicting legacy adapter (such as
+	// @apphosting/adapter-nextjs) is present.
+	WebFrameworkStandDownLegacyAdapter = "legacy_adapter"
+	// WebFrameworkStandDownAdapterInstallFailed means installing the framework adapter failed.
+	WebFrameworkStandDownAdapterInstallFailed = "adapter_install_failed"
+)
+
+// Values for WebFramework.ServeMode.
+const (
+	// WebFrameworkServeModeStandalone means the app starts from the pruned standalone bundle.
+	WebFrameworkServeModeStandalone = "standalone"
+	// WebFrameworkServeModeProject means the app starts from the unpruned project directory.
+	WebFrameworkServeModeProject = "project"
+	// WebFrameworkServeModeUnchanged means the web bundle buildpack left the default start command
+	// unchanged.
+	WebFrameworkServeModeUnchanged = "unchanged"
+	// WebFrameworkServeModeExport means the app configured static export mode, which has no server
+	// process.
+	WebFrameworkServeModeExport = "export"
+)
+
+// Values for WebFramework.PruneMode.
+const (
+	// WebFrameworkPruneModeEnforced means image pruning deleted files outside the keep-set.
+	WebFrameworkPruneModeEnforced = "enforced"
+	// WebFrameworkPruneModeReportOnly means image pruning computed keep-set stats without deleting
+	// project files.
+	WebFrameworkPruneModeReportOnly = "report_only"
+	// WebFrameworkPruneModeOff means image pruning was disabled.
+	WebFrameworkPruneModeOff = "off"
+)
+
+// Values for WebFramework.PruneResult.
+const (
+	// WebFrameworkPruneResultDone means image pruning completed without error.
+	WebFrameworkPruneResultDone = "done"
+	// WebFrameworkPruneResultFailed means standalone check, asset copy, or image pruning failed.
+	WebFrameworkPruneResultFailed = "failed"
+)
+
+// WebFramework records structured telemetry from the Cloud Run framework-aware web buildpacks.
+type WebFramework struct {
+	// Outcome is WebFrameworkOutcomeAdapterActive or WebFrameworkOutcomeStoodDown.
+	Outcome string `json:"outcome,omitempty"`
+	// StandDownReason explains why Outcome is WebFrameworkOutcomeStoodDown.
+	StandDownReason string `json:"standDownReason,omitempty"`
+	// AdapterVersion is the version reported by the adapter in bundle.yaml.
+	AdapterVersion string `json:"adapterVersion,omitempty"`
+	// ServeMode is how the app is started (standalone, project, unchanged, or export).
+	ServeMode string `json:"serveMode,omitempty"`
+	// PruneMode is the normalized pruning mode (enforced, report_only, or off).
+	PruneMode string `json:"pruneMode,omitempty"`
+	// PruneResult is WebFrameworkPruneResultDone or WebFrameworkPruneResultFailed.
+	PruneResult string `json:"pruneResult,omitempty"`
+	// PruneRemovedBytes is the number of bytes removed (or that would be removed in report_only mode).
+	PruneRemovedBytes int64 `json:"pruneRemovedBytes,omitempty"`
+	// PruneKeptBytes is the number of bytes kept (or that would be kept in report_only mode).
+	PruneKeptBytes int64 `json:"pruneKeptBytes,omitempty"`
+	// PruneUntracedDataFiles is whether report_only pruning detected data-like files outside the trace.
+	PruneUntracedDataFiles bool `json:"pruneUntracedDataFiles,omitempty"`
+}
+
+// Merge returns a new WebFramework combining w and other, with non-zero fields in other taking
+// precedence. Either receiver or argument may be nil; returns nil if both are nil.
+func (w *WebFramework) Merge(other *WebFramework) *WebFramework {
+	if w == nil && other == nil {
+		return nil
+	}
+	var merged WebFramework
+	if w != nil {
+		merged = *w
+	}
+	if other == nil {
+		return &merged
+	}
+	if other.Outcome != "" {
+		merged.Outcome = other.Outcome
+	}
+	if other.StandDownReason != "" {
+		merged.StandDownReason = other.StandDownReason
+	}
+	if other.AdapterVersion != "" {
+		merged.AdapterVersion = other.AdapterVersion
+	}
+	if other.ServeMode != "" {
+		merged.ServeMode = other.ServeMode
+	}
+	if other.PruneMode != "" {
+		merged.PruneMode = other.PruneMode
+	}
+	if other.PruneResult != "" {
+		merged.PruneResult = other.PruneResult
+	}
+	if other.PruneRemovedBytes != 0 {
+		merged.PruneRemovedBytes = other.PruneRemovedBytes
+	}
+	if other.PruneKeptBytes != 0 {
+		merged.PruneKeptBytes = other.PruneKeptBytes
+	}
+	if other.PruneUntracedDataFiles {
+		merged.PruneUntracedDataFiles = true
+	}
+	return &merged
 }
 
 // FetchOutput captures detailed metrics and status of the source fetch step.

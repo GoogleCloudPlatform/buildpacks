@@ -295,6 +295,163 @@ func TestJSONWithoutRuntimeSelection(t *testing.T) {
 	}
 }
 
+func TestWebFrameworkRoundTrip(t *testing.T) {
+	testCases := []struct {
+		name     string
+		wf       *WebFramework
+		wantJSON string
+	}{
+		{
+			name: "active_report_only_with_untraced",
+			wf: &WebFramework{
+				Outcome:                WebFrameworkOutcomeAdapterActive,
+				AdapterVersion:         "0.1.0",
+				ServeMode:              WebFrameworkServeModeProject,
+				PruneMode:              WebFrameworkPruneModeReportOnly,
+				PruneResult:            WebFrameworkPruneResultDone,
+				PruneRemovedBytes:      2048,
+				PruneKeptBytes:         1024,
+				PruneUntracedDataFiles: true,
+			},
+			wantJSON: `"webFramework":{"outcome":"adapter_active","adapterVersion":"0.1.0","serveMode":"project","pruneMode":"report_only","pruneResult":"done","pruneRemovedBytes":2048,"pruneKeptBytes":1024,"pruneUntracedDataFiles":true}`,
+		},
+		{
+			name: "stood_down",
+			wf: &WebFramework{
+				Outcome:         WebFrameworkOutcomeStoodDown,
+				StandDownReason: WebFrameworkStandDownUnsupportedVersion,
+			},
+			wantJSON: `"webFramework":{"outcome":"stood_down","standDownReason":"unsupported_version"}`,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			want := *New()
+			want.WebFramework = tc.wf
+
+			s, err := want.JSON()
+			if err != nil {
+				t.Fatalf("BuilderOutput{WebFramework: %+v}.JSON() failed: %v", tc.wf, err)
+			}
+			if !strings.Contains(string(s), tc.wantJSON) {
+				t.Errorf("BuilderOutput{WebFramework: %+v}.JSON() = %s, want it to contain %s", tc.wf, s, tc.wantJSON)
+			}
+
+			got, err := FromJSON(s)
+			if err != nil {
+				t.Fatalf("FromJSON(%s) failed: %v", s, err)
+			}
+			if diff := cmp.Diff(want, got, cmp.AllowUnexported(buildermetrics.BuilderMetrics{}, buildermetrics.Counter{}, buildermetrics.FloatDP{}, buildererror.Error{}, buildermetadata.BuilderMetadata{})); diff != "" {
+				t.Errorf("FromJSON(BuilderOutput{WebFramework: %+v}.JSON()) diff (-want +got):\n%s", tc.wf, diff)
+			}
+		})
+	}
+}
+
+func TestJSONWithoutWebFramework(t *testing.T) {
+	bo := BuilderOutput{}
+	s, err := bo.JSON()
+	if err != nil {
+		t.Fatalf("BuilderOutput{}.JSON() failed: %v", err)
+	}
+	if strings.Contains(string(s), "webFramework") {
+		t.Errorf("BuilderOutput{}.JSON() = %s, want no webFramework field", s)
+	}
+}
+
+func TestWebFrameworkMerge(t *testing.T) {
+	testCases := []struct {
+		name    string
+		base    *WebFramework
+		overlay *WebFramework
+		want    *WebFramework
+	}{
+		{
+			name:    "both_nil",
+			base:    nil,
+			overlay: nil,
+			want:    nil,
+		},
+		{
+			name: "nil_base",
+			overlay: &WebFramework{
+				Outcome: WebFrameworkOutcomeAdapterActive,
+			},
+			want: &WebFramework{
+				Outcome: WebFrameworkOutcomeAdapterActive,
+			},
+		},
+		{
+			name: "nil_overlay",
+			base: &WebFramework{
+				Outcome:         WebFrameworkOutcomeStoodDown,
+				StandDownReason: WebFrameworkStandDownCustomServer,
+			},
+			want: &WebFramework{
+				Outcome:         WebFrameworkOutcomeStoodDown,
+				StandDownReason: WebFrameworkStandDownCustomServer,
+			},
+		},
+		{
+			name: "merge_webbundle_onto_webnextjs",
+			base: &WebFramework{
+				Outcome: WebFrameworkOutcomeAdapterActive,
+			},
+			overlay: &WebFramework{
+				AdapterVersion:         "0.1.0",
+				ServeMode:              WebFrameworkServeModeStandalone,
+				PruneMode:              WebFrameworkPruneModeEnforced,
+				PruneResult:            WebFrameworkPruneResultDone,
+				PruneRemovedBytes:      4096,
+				PruneKeptBytes:         512,
+				PruneUntracedDataFiles: true,
+			},
+			want: &WebFramework{
+				Outcome:                WebFrameworkOutcomeAdapterActive,
+				AdapterVersion:         "0.1.0",
+				ServeMode:              WebFrameworkServeModeStandalone,
+				PruneMode:              WebFrameworkPruneModeEnforced,
+				PruneResult:            WebFrameworkPruneResultDone,
+				PruneRemovedBytes:      4096,
+				PruneKeptBytes:         512,
+				PruneUntracedDataFiles: true,
+			},
+		},
+		{
+			name: "overlay_overrides_non_zero_and_keeps_base_fields",
+			base: &WebFramework{
+				Outcome:                WebFrameworkOutcomeAdapterActive,
+				ServeMode:              WebFrameworkServeModeUnchanged,
+				PruneUntracedDataFiles: true,
+			},
+			overlay: &WebFramework{
+				ServeMode: WebFrameworkServeModeProject,
+			},
+			want: &WebFramework{
+				Outcome:                WebFrameworkOutcomeAdapterActive,
+				ServeMode:              WebFrameworkServeModeProject,
+				PruneUntracedDataFiles: true,
+			},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := tc.base.Merge(tc.overlay)
+			if diff := cmp.Diff(tc.want, got); diff != "" {
+				t.Errorf("(%+v).Merge(%+v) diff (-want +got):\n%s", tc.base, tc.overlay, diff)
+			}
+			if got != nil && got == tc.base {
+				t.Errorf("(%+v).Merge(%+v) aliased base pointer; want new copy", tc.base, tc.overlay)
+			}
+			if got != nil && got == tc.overlay {
+				t.Errorf("(%+v).Merge(%+v) aliased overlay pointer; want new copy", tc.base, tc.overlay)
+			}
+		})
+	}
+}
+
 func TestIsSystemError(t *testing.T) {
 	testCases := []struct {
 		name string

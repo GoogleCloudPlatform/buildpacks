@@ -24,6 +24,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/GoogleCloudPlatform/buildpacks/pkg/buildererror"
 	"github.com/GoogleCloudPlatform/buildpacks/pkg/buildermetadata"
@@ -78,23 +79,32 @@ func (ctx *Context) saveErrorOutput(err error) {
 		return
 	}
 
-	if len(be.Message) > maxMessageBytes {
-		be.Message = keepTail(be.Message)
-	}
-
 	be.BuildpackID, be.BuildpackVersion = ctx.BuildpackID(), ctx.BuildpackVersion()
 	bo := builderoutput.BuilderOutput{Error: *be}
-	// Keep the runtime selection the platform recorded before the buildpacks ran.
-	bo.RuntimeSelection = existingRuntimeSelection(filepath.Join(outputDir, builderOutputFilename))
+	// Keep the runtime selection and web framework telemetry recorded before this buildpack failed.
+	if existing := existingBuilderOutput(filepath.Join(outputDir, builderOutputFilename)); existing != nil {
+		bo.RuntimeSelection = existing.RuntimeSelection
+		bo.WebFramework = existing.WebFramework
+	}
+	bo.WebFramework = bo.WebFramework.Merge(ctx.webFramework)
+	if len(bo.Error.Message) > maxMessageBytes {
+		if bo.WebFramework != nil {
+			bo.Error.Message = keepTailBytes(strings.TrimSpace(bo.Error.Message), maxMessageBytes)
+		} else {
+			bo.Error.Message = keepTail(bo.Error.Message)
+		}
+		be.Message = bo.Error.Message
+	}
 	bm := buildermetrics.GlobalBuilderMetrics()
 	bmd := buildermetadata.GlobalBuilderMetadata()
 	bo.Metrics = *bm
 	bo.Metadata = *bmd
-	data, err := bo.JSON()
+	data, err := marshalErrorOutput(&bo)
 	if err != nil {
 		ctx.Warnf("Failed to marshal, skipping structured error output: %v", err)
 		return
 	}
+	be.Message = bo.Error.Message
 
 	if err := os.MkdirAll(outputDir, 0755); err != nil {
 		ctx.Warnf("Failed to create dir %s, skipping structured error output: %v", outputDir, err)
@@ -127,9 +137,9 @@ func (ctx *Context) saveErrorOutput(err error) {
 	return
 }
 
-// existingRuntimeSelection returns the RuntimeSelection in the builder output file fname, or nil
-// if the file does not exist, cannot be parsed or has no RuntimeSelection.
-func existingRuntimeSelection(fname string) *builderoutput.RuntimeSelection {
+// existingBuilderOutput reads and parses the builder output file fname, or returns nil if the file
+// does not exist or cannot be parsed.
+func existingBuilderOutput(fname string) *builderoutput.BuilderOutput {
 	content, err := os.ReadFile(fname)
 	if err != nil {
 		return nil
@@ -138,7 +148,63 @@ func existingRuntimeSelection(fname string) *builderoutput.RuntimeSelection {
 	if err != nil {
 		return nil
 	}
-	return bo.RuntimeSelection
+	return &bo
+}
+
+// marshalErrorOutput serializes bo to JSON. When bo.WebFramework is set and the serialized output
+// exceeds maxMessageBytes, it trims bo.Error.Message from the head at a valid UTF-8 boundary so
+// the payload fits within maxMessageBytes. If the structured fields alone exceed maxMessageBytes,
+// it clears bo.WebFramework as a fallback so Error, RuntimeSelection, Metrics, and Metadata stay
+// parseable.
+func marshalErrorOutput(bo *builderoutput.BuilderOutput) ([]byte, error) {
+	data, err := bo.JSON()
+	if err != nil {
+		return nil, err
+	}
+	if bo.WebFramework == nil || len(data) <= maxMessageBytes {
+		return data, nil
+	}
+	if len(bo.Error.Message) == 0 {
+		bo.WebFramework = nil
+		return bo.JSON()
+	}
+	empty := *bo
+	empty.Error.Message = ""
+	emptyData, err := empty.JSON()
+	if err != nil {
+		return nil, err
+	}
+	if len(emptyData) > maxMessageBytes {
+		bo.WebFramework = nil
+		data, err = bo.JSON()
+		if err != nil {
+			return nil, err
+		}
+		if len(data) <= maxMessageBytes {
+			return data, nil
+		}
+		empty.WebFramework = nil
+		emptyData, err = empty.JSON()
+		if err != nil {
+			return nil, err
+		}
+		if len(emptyData) > maxMessageBytes {
+			return data, nil
+		}
+	}
+	for len(data) > maxMessageBytes && len(bo.Error.Message) > 0 {
+		overflow := len(data) - maxMessageBytes
+		target := len(bo.Error.Message) - overflow
+		if target <= 0 {
+			target = len(bo.Error.Message) / 2
+		}
+		bo.Error.Message = keepTailBytes(bo.Error.Message, target)
+		data, err = bo.JSON()
+		if err != nil {
+			return nil, err
+		}
+	}
+	return data, nil
 }
 
 func keepTail(message string) string {
@@ -149,6 +215,27 @@ func keepTail(message string) string {
 	}
 
 	return "..." + message[len(message)-maxMessageBytes+3:]
+}
+
+func keepTailBytes(message string, limit int) string {
+	if limit <= 0 {
+		return ""
+	}
+	if len(message) <= limit {
+		return message
+	}
+	if limit <= 3 {
+		start := len(message) - limit
+		for start < len(message) && !utf8.RuneStart(message[start]) {
+			start++
+		}
+		return message[start:]
+	}
+	start := len(message) - limit + 3
+	for start < len(message) && !utf8.RuneStart(message[start]) {
+		start++
+	}
+	return "..." + message[start:]
 }
 
 func keepHead(message string) string {
@@ -212,6 +299,7 @@ func (ctx *Context) saveSuccessOutput(duration time.Duration) {
 	bmd.ForEachValue(func(id buildermetadata.MetadataID, m buildermetadata.MetadataValue) {
 		(&bo.Metadata).SetValue(id, m)
 	})
+	bo.WebFramework = bo.WebFramework.Merge(ctx.webFramework)
 
 	var content []byte
 	// Make sure the message is smaller than the maximum allowed size.
@@ -226,8 +314,12 @@ func (ctx *Context) saveSuccessOutput(duration time.Duration) {
 			break
 		}
 		// This is a defensive check; if there are no warnings, the message should be small enough.
-		// In either case, skip this stat.
+		// If WebFramework pushed it over the limit, drop WebFramework first; otherwise skip this stat.
 		if len(bo.Warnings) == 0 {
+			if bo.WebFramework != nil {
+				bo.WebFramework = nil
+				continue
+			}
 			ctx.Warnf("The builder output is too large and there are no warnings, skipping statistics")
 			return
 		}
