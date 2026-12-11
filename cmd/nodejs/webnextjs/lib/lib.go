@@ -23,6 +23,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/buildpacks/pkg/ar"
 	"github.com/GoogleCloudPlatform/buildpacks/pkg/buildermetadata"
+	"github.com/GoogleCloudPlatform/buildpacks/pkg/builderoutput"
 	"github.com/GoogleCloudPlatform/buildpacks/pkg/env"
 	gcp "github.com/GoogleCloudPlatform/buildpacks/pkg/gcpbuildpack"
 	"github.com/GoogleCloudPlatform/buildpacks/pkg/nodejs"
@@ -160,6 +161,10 @@ func BuildFn(ctx *gcp.Context) error {
 	// devDependencies.
 	if hasPackageDependency(appPJS, "@apphosting/adapter-nextjs") || hasPackageDependency(rootPJS, "@apphosting/adapter-nextjs") {
 		ctx.Warnf("[webnextjs] Standing down: @apphosting/adapter-nextjs is listed in package.json; skipping Cloud Run Next.js adapter to avoid conflicting adapter hooks.")
+		ctx.MergeWebFramework(&builderoutput.WebFramework{
+			Outcome:         builderoutput.WebFrameworkOutcomeStoodDown,
+			StandDownReason: builderoutput.WebFrameworkStandDownLegacyAdapter,
+		})
 		return nil
 	}
 
@@ -170,6 +175,10 @@ func BuildFn(ctx *gcp.Context) error {
 		// during `next build`.
 		if supported, err := nodejs.VersionMatchesSemver(ctx, supportedNextVersions, nextVer); err == nil && !supported {
 			ctx.Warnf("[webnextjs] Standing down: resolved Next.js version %q is outside the supported range (>=16.3.5 <17.0.0); continuing with generic Node.js build.", nextVer)
+			ctx.MergeWebFramework(&builderoutput.WebFramework{
+				Outcome:         builderoutput.WebFrameworkOutcomeStoodDown,
+				StandDownReason: builderoutput.WebFrameworkStandDownUnsupportedVersion,
+			})
 			return nil
 		}
 	}
@@ -181,6 +190,10 @@ func BuildFn(ctx *gcp.Context) error {
 	}
 	if standDownReason != "" {
 		ctx.Warnf("[webnextjs] Standing down: %s; continuing with generic Node.js build.", standDownReason)
+		ctx.MergeWebFramework(&builderoutput.WebFramework{
+			Outcome:         builderoutput.WebFrameworkOutcomeStoodDown,
+			StandDownReason: builderoutput.WebFrameworkStandDownCustomServer,
+		})
 		return nil
 	}
 
@@ -194,14 +207,26 @@ func BuildFn(ctx *gcp.Context) error {
 	adapterSpec, recordedAdapterVersion := resolveAdapterSpec()
 	if err := ar.GenerateNPMConfig(ctx); err != nil {
 		ctx.Warnf("[webnextjs] Standing down: failed to generate Artifact Registry credentials (%v); continuing with generic Node.js build.", err)
+		ctx.MergeWebFramework(&builderoutput.WebFramework{
+			Outcome:         builderoutput.WebFrameworkOutcomeStoodDown,
+			StandDownReason: builderoutput.WebFrameworkStandDownAdapterInstallFailed,
+		})
 		return nil
 	}
 	if err := copyProjectNPMRC(ctx, rootDir, adapterLayer.Path); err != nil {
 		ctx.Warnf("[webnextjs] Standing down: failed to copy .npmrc into the adapter layer (%v); continuing with generic Node.js build.", err)
+		ctx.MergeWebFramework(&builderoutput.WebFramework{
+			Outcome:         builderoutput.WebFrameworkOutcomeStoodDown,
+			StandDownReason: builderoutput.WebFrameworkStandDownAdapterInstallFailed,
+		})
 		return nil
 	}
 	if _, err := ctx.Exec([]string{"npm", "install", "--prefix", adapterLayer.Path, adapterSpec}, gcp.WithUserAttribution); err != nil {
 		ctx.Warnf("[webnextjs] Standing down: failed to install %s (%v); continuing with generic Node.js build.", adapterSpec, err)
+		ctx.MergeWebFramework(&builderoutput.WebFramework{
+			Outcome:         builderoutput.WebFrameworkOutcomeStoodDown,
+			StandDownReason: builderoutput.WebFrameworkStandDownAdapterInstallFailed,
+		})
 		return nil
 	}
 
@@ -209,6 +234,9 @@ func BuildFn(ctx *gcp.Context) error {
 
 	metadata.SetValue(buildermetadata.AdapterName, adapterPackageName)
 	metadata.SetValue(buildermetadata.AdapterVersion, buildermetadata.MetadataValue(recordedAdapterVersion))
+	ctx.MergeWebFramework(&builderoutput.WebFramework{
+		Outcome: builderoutput.WebFrameworkOutcomeAdapterActive,
+	})
 
 	return nil
 }

@@ -23,6 +23,7 @@ import (
 	"testing"
 
 	bpt "github.com/GoogleCloudPlatform/buildpacks/internal/buildpacktest"
+	"github.com/GoogleCloudPlatform/buildpacks/pkg/builderoutput"
 	gcp "github.com/GoogleCloudPlatform/buildpacks/pkg/gcpbuildpack"
 	"github.com/google/go-cmp/cmp"
 	"github.com/buildpacks/libcnb/v2"
@@ -1015,6 +1016,568 @@ func TestBuildableContainmentParentTraversal(t *testing.T) {
 	}
 	if !strings.Contains(logBuf.String(), "[webbundle] Standing down (") {
 		t.Errorf("BuildFn() with GOOGLE_BUILDABLE=%q logs = %q, want stand-down warning", relOutside, logBuf.String())
+	}
+}
+
+func TestBuildWebFramework(t *testing.T) {
+	testCases := []struct {
+		name                string
+		files               map[string]string
+		envs                map[string]string
+		readOnlyDirs        []string
+		want                *builderoutput.WebFramework
+		wantPositiveRemoved bool
+		wantPositiveKept    bool
+	}{
+		{
+			name: "no_manifest_leaves_web_framework_nil",
+			files: map[string]string{
+				"package.json": `{"scripts":{"start":"next start"}}`,
+			},
+			want: nil,
+		},
+		{
+			name: "export_mode",
+			files: map[string]string{
+				"package.json": `{"scripts":{"start":"next start"}}`,
+				".cloudrun/bundle.yaml": `version: "v2"
+metadata:
+  outputMode: "export"
+  projectDir: "."
+  distDir: "out"
+`,
+			},
+			want: &builderoutput.WebFramework{
+				ServeMode: builderoutput.WebFrameworkServeModeExport,
+			},
+		},
+		{
+			name: "invalid_bundle_yaml",
+			files: map[string]string{
+				"package.json":          `{"scripts":{"start":"next start"}}`,
+				".cloudrun/bundle.yaml": `version: "v1"`,
+			},
+			want: &builderoutput.WebFramework{
+				ServeMode: builderoutput.WebFrameworkServeModeUnchanged,
+			},
+		},
+		{
+			name: "invalid_buildable_stand_down",
+			files: map[string]string{
+				"package.json":          `{"scripts":{"start":"next start"}}`,
+				".cloudrun/bundle.yaml": validBundleYAML,
+			},
+			envs: map[string]string{"GOOGLE_BUILDABLE": "../outside"},
+			want: &builderoutput.WebFramework{
+				AdapterVersion: "15.10.1",
+				ServeMode:      builderoutput.WebFrameworkServeModeUnchanged,
+			},
+		},
+		{
+			name: "custom_server_stand_down",
+			files: map[string]string{
+				"package.json":          `{"scripts":{"start":"node custom-server.js"}}`,
+				".cloudrun/bundle.yaml": validBundleYAML,
+			},
+			want: &builderoutput.WebFramework{
+				AdapterVersion: "15.10.1",
+				ServeMode:      builderoutput.WebFrameworkServeModeUnchanged,
+			},
+		},
+		{
+			name: "prestart_script_stand_down",
+			files: map[string]string{
+				"package.json":          `{"scripts":{"prestart":"prisma migrate deploy","start":"next start"}}`,
+				".cloudrun/bundle.yaml": validBundleYAML,
+			},
+			want: &builderoutput.WebFramework{
+				AdapterVersion: "15.10.1",
+				ServeMode:      builderoutput.WebFrameworkServeModeUnchanged,
+			},
+		},
+		{
+			name: "corrupt_runtime_manifest",
+			files: map[string]string{
+				"package.json":                `{"scripts":{"start":"next start"}}`,
+				".cloudrun/bundle.yaml":       validBundleYAML,
+				".cloudrun/serve.js":          "console.log('serve');",
+				".cloudrun/next-routing.json": `{invalid`,
+			},
+			want: &builderoutput.WebFramework{
+				AdapterVersion: "15.10.1",
+				ServeMode:      builderoutput.WebFrameworkServeModeUnchanged,
+			},
+		},
+		{
+			name: "missing_serve_js",
+			files: map[string]string{
+				"package.json":                `{"scripts":{"start":"next start"}}`,
+				".cloudrun/bundle.yaml":       validBundleYAML,
+				".cloudrun/next-routing.json": `{"version":1}`,
+			},
+			want: &builderoutput.WebFramework{
+				AdapterVersion: "15.10.1",
+				ServeMode:      builderoutput.WebFrameworkServeModeUnchanged,
+			},
+		},
+		{
+			name: "check_standalone_fail_with_project_fallback",
+			files: map[string]string{
+				"package.json":                     `{"scripts":{"start":"next start"}}`,
+				"node_modules/next/package.json":   `{"name":"next"}`,
+				".cloudrun/bundle.yaml":            validBundleYAML,
+				".cloudrun/serve.js":               "console.log('serve');",
+				".cloudrun/next-routing.json":      `{"version":1}`,
+				".next/required-server-files.json": `{"version":1}`,
+			},
+			want: &builderoutput.WebFramework{
+				AdapterVersion: "15.10.1",
+				ServeMode:      builderoutput.WebFrameworkServeModeProject,
+				PruneMode:      builderoutput.WebFrameworkPruneModeReportOnly,
+				PruneResult:    builderoutput.WebFrameworkPruneResultFailed,
+			},
+		},
+		{
+			name: "check_standalone_fail_without_fallback",
+			files: map[string]string{
+				"package.json":                `{"scripts":{"start":"next start"}}`,
+				".cloudrun/bundle.yaml":       validBundleYAML,
+				".cloudrun/serve.js":          "console.log('serve');",
+				".cloudrun/next-routing.json": `{"version":1}`,
+			},
+			envs: map[string]string{"GOOGLE_WEB_PRUNE": "true"},
+			want: &builderoutput.WebFramework{
+				AdapterVersion: "15.10.1",
+				ServeMode:      builderoutput.WebFrameworkServeModeUnchanged,
+				PruneMode:      builderoutput.WebFrameworkPruneModeEnforced,
+				PruneResult:    builderoutput.WebFrameworkPruneResultFailed,
+			},
+		},
+		{
+			name: "missing_boot_package_json_enforced",
+			files: map[string]string{
+				"package.json":                                      `{"scripts":{"start":"next start"}}`,
+				".cloudrun/bundle.yaml":                             validBundleYAML,
+				".cloudrun/serve.js":                                "console.log('serve');",
+				".cloudrun/next-routing.json":                       `{"version":1}`,
+				".next/standalone/server.js":                        "console.log('standalone');",
+				".next/standalone/.next/required-server-files.json": `{"version":1}`,
+				".next/standalone/node_modules/next/package.json":   `{"name":"next"}`,
+			},
+			envs: map[string]string{"GOOGLE_WEB_PRUNE": "true"},
+			want: &builderoutput.WebFramework{
+				AdapterVersion: "15.10.1",
+				ServeMode:      builderoutput.WebFrameworkServeModeUnchanged,
+				PruneMode:      builderoutput.WebFrameworkPruneModeEnforced,
+			},
+		},
+		{
+			name: "merge_copy_fail_with_project_fallback",
+			files: map[string]string{
+				"package.json":                                      `{"scripts":{"start":"next start"}}`,
+				"node_modules/next/package.json":                    `{"name":"next"}`,
+				"public/logo.png":                                   "logo",
+				".cloudrun/bundle.yaml":                             validBundleYAML,
+				".cloudrun/serve.js":                                "console.log('serve');",
+				".cloudrun/next-routing.json":                       `{"version":1}`,
+				".next/required-server-files.json":                  `{"version":1}`,
+				".next/standalone/package.json":                     `{"name":"app"}`,
+				".next/standalone/server.js":                        "console.log('standalone');",
+				".next/standalone/.next/required-server-files.json": `{"version":1}`,
+				".next/standalone/node_modules/next/package.json":   `{"name":"next"}`,
+			},
+			envs:         map[string]string{"GOOGLE_WEB_PRUNE": "true"},
+			readOnlyDirs: []string{".next/standalone"},
+			want: &builderoutput.WebFramework{
+				AdapterVersion: "15.10.1",
+				ServeMode:      builderoutput.WebFrameworkServeModeProject,
+				PruneMode:      builderoutput.WebFrameworkPruneModeEnforced,
+				PruneResult:    builderoutput.WebFrameworkPruneResultFailed,
+			},
+		},
+		{
+			name: "report_only_without_project_run_command_unchanged",
+			files: map[string]string{
+				"package.json": `{"scripts":{"start":"node .next/standalone/server.js"}}`,
+				".cloudrun/bundle.yaml": `version: "v2"
+runConfig:
+  runCommand: "node .cloudrun/serve.js"
+metadata:
+  adapterVersion: "0.1.0"
+  outputMode: "standalone"
+  projectDir: "."
+  distDir: ".next"
+  serverDir: ".next/standalone"
+outputFiles:
+  serverApp:
+    include:
+      - ".next/standalone"
+`,
+				".cloudrun/serve.js":                                "console.log('serve');",
+				".cloudrun/next-routing.json":                       `{"version":1}`,
+				".next/standalone/server.js":                        "console.log('standalone');",
+				".next/standalone/.next/required-server-files.json": `{"version":1}`,
+				".next/standalone/node_modules/next/package.json":   `{"name":"next"}`,
+			},
+			want: &builderoutput.WebFramework{
+				AdapterVersion: "0.1.0",
+				ServeMode:      builderoutput.WebFrameworkServeModeUnchanged,
+				PruneMode:      builderoutput.WebFrameworkPruneModeReportOnly,
+				PruneResult:    builderoutput.WebFrameworkPruneResultDone,
+			},
+			wantPositiveRemoved: true,
+			wantPositiveKept:    true,
+		},
+		{
+			name: "prune_fail_unchanged",
+			files: map[string]string{
+				"package.json":                                      `{"scripts":{"start":"next start"}}`,
+				"locked/file.txt":                                   "cannot delete",
+				".cloudrun/bundle.yaml":                             validBundleYAML,
+				".cloudrun/serve.js":                                "console.log('serve');",
+				".cloudrun/next-routing.json":                       `{"version":1}`,
+				".next/standalone/package.json":                     `{"name":"app"}`,
+				".next/standalone/server.js":                        "console.log('standalone');",
+				".next/standalone/.next/required-server-files.json": `{"version":1}`,
+				".next/standalone/node_modules/next/package.json":   `{"name":"next"}`,
+			},
+			envs:         map[string]string{"GOOGLE_WEB_PRUNE": "true"},
+			readOnlyDirs: []string{"locked"},
+			want: &builderoutput.WebFramework{
+				AdapterVersion: "15.10.1",
+				ServeMode:      builderoutput.WebFrameworkServeModeUnchanged,
+				PruneMode:      builderoutput.WebFrameworkPruneModeEnforced,
+				PruneResult:    builderoutput.WebFrameworkPruneResultFailed,
+			},
+		},
+		{
+			name: "report_only_done_with_untraced_data_files",
+			files: map[string]string{
+				"package.json":                                      `{"scripts":{"start":"next start"}}`,
+				"node_modules/next/package.json":                    `{"name":"next"}`,
+				"data/catalog.json":                                 `{"items":[]}`,
+				".cloudrun/bundle.yaml":                             validBundleYAML,
+				".cloudrun/serve.js":                                "console.log('serve');",
+				".cloudrun/next-routing.json":                       `{"version":1}`,
+				".next/required-server-files.json":                  `{"version":1}`,
+				".next/standalone/server.js":                        "console.log('standalone');",
+				".next/standalone/.next/required-server-files.json": `{"version":1}`,
+				".next/standalone/node_modules/next/package.json":   `{"name":"next"}`,
+			},
+			want: &builderoutput.WebFramework{
+				AdapterVersion:         "15.10.1",
+				ServeMode:              builderoutput.WebFrameworkServeModeProject,
+				PruneMode:              builderoutput.WebFrameworkPruneModeReportOnly,
+				PruneResult:            builderoutput.WebFrameworkPruneResultDone,
+				PruneUntracedDataFiles: true,
+			},
+			wantPositiveRemoved: true,
+			wantPositiveKept:    true,
+		},
+		{
+			name: "report_only_done_without_untraced_data_files",
+			files: map[string]string{
+				"package.json":                                      `{"scripts":{"start":"next start"}}`,
+				"node_modules/next/package.json":                    `{"name":"next"}`,
+				"src/app/page.tsx":                                  "export default function Page() {}",
+				".cloudrun/bundle.yaml":                             validBundleYAML,
+				".cloudrun/serve.js":                                "console.log('serve');",
+				".cloudrun/next-routing.json":                       `{"version":1}`,
+				".next/required-server-files.json":                  `{"version":1}`,
+				".next/standalone/server.js":                        "console.log('standalone');",
+				".next/standalone/.next/required-server-files.json": `{"version":1}`,
+				".next/standalone/node_modules/next/package.json":   `{"name":"next"}`,
+			},
+			want: &builderoutput.WebFramework{
+				AdapterVersion: "15.10.1",
+				ServeMode:      builderoutput.WebFrameworkServeModeProject,
+				PruneMode:      builderoutput.WebFrameworkPruneModeReportOnly,
+				PruneResult:    builderoutput.WebFrameworkPruneResultDone,
+			},
+			wantPositiveRemoved: true,
+			wantPositiveKept:    true,
+		},
+		{
+			name: "enforced_done_standalone",
+			files: map[string]string{
+				"package.json":                                      `{"scripts":{"start":"next start"}}`,
+				"src/app/page.tsx":                                  "export default function Page() {}",
+				"public/logo.png":                                   "logo",
+				".cloudrun/bundle.yaml":                             validBundleYAML,
+				".cloudrun/serve.js":                                "console.log('serve');",
+				".cloudrun/next-routing.json":                       `{"version":1}`,
+				".next/static/chunks/app.js":                        "chunk",
+				".next/standalone/package.json":                     `{"name":"app"}`,
+				".next/standalone/server.js":                        "console.log('standalone');",
+				".next/standalone/.next/required-server-files.json": `{"version":1}`,
+				".next/standalone/node_modules/next/package.json":   `{"name":"next"}`,
+			},
+			envs: map[string]string{"GOOGLE_WEB_PRUNE": "true"},
+			want: &builderoutput.WebFramework{
+				AdapterVersion: "15.10.1",
+				ServeMode:      builderoutput.WebFrameworkServeModeStandalone,
+				PruneMode:      builderoutput.WebFrameworkPruneModeEnforced,
+				PruneResult:    builderoutput.WebFrameworkPruneResultDone,
+			},
+			wantPositiveRemoved: true,
+			wantPositiveKept:    true,
+		},
+		{
+			name: "prune_off_done_project",
+			files: map[string]string{
+				"package.json":                                      `{"scripts":{"start":"next start"}}`,
+				"node_modules/next/package.json":                    `{"name":"next"}`,
+				".cloudrun/bundle.yaml":                             validBundleYAML,
+				".cloudrun/serve.js":                                "console.log('serve');",
+				".cloudrun/next-routing.json":                       `{"version":1}`,
+				".next/required-server-files.json":                  `{"version":1}`,
+				".next/standalone/server.js":                        "console.log('standalone');",
+				".next/standalone/.next/required-server-files.json": `{"version":1}`,
+				".next/standalone/node_modules/next/package.json":   `{"name":"next"}`,
+			},
+			envs: map[string]string{"GOOGLE_WEB_PRUNE": "false"},
+			want: &builderoutput.WebFramework{
+				AdapterVersion: "15.10.1",
+				ServeMode:      builderoutput.WebFrameworkServeModeProject,
+				PruneMode:      builderoutput.WebFrameworkPruneModeOff,
+				PruneResult:    builderoutput.WebFrameworkPruneResultDone,
+			},
+		},
+		{
+			name: "report_only_missing_project_fallback_unchanged",
+			files: map[string]string{
+				"package.json":                                      `{"scripts":{"start":"next start"}}`,
+				".cloudrun/bundle.yaml":                             validBundleYAML,
+				".cloudrun/serve.js":                                "console.log('serve');",
+				".cloudrun/next-routing.json":                       `{"version":1}`,
+				".next/standalone/server.js":                        "console.log('standalone');",
+				".next/standalone/.next/required-server-files.json": `{"version":1}`,
+				".next/standalone/node_modules/next/package.json":   `{"name":"next"}`,
+			},
+			want: &builderoutput.WebFramework{
+				AdapterVersion: "15.10.1",
+				ServeMode:      builderoutput.WebFrameworkServeModeUnchanged,
+				PruneMode:      builderoutput.WebFrameworkPruneModeReportOnly,
+				PruneResult:    builderoutput.WebFrameworkPruneResultDone,
+			},
+			wantPositiveRemoved: true,
+			wantPositiveKept:    true,
+		},
+		{
+			name: "enforced_unparsable_run_command_unchanged",
+			files: map[string]string{
+				"package.json": `{"scripts":{"start":"next start"}}`,
+				".cloudrun/bundle.yaml": `version: "v2"
+runConfig:
+  runCommand: 'node "unterminated'
+metadata:
+  adapterVersion: "0.1.0"
+  outputMode: "standalone"
+  projectDir: "."
+  distDir: ".next"
+  serverDir: ".next/standalone"
+outputFiles:
+  serverApp:
+    include:
+      - ".next/standalone"
+`,
+				".next/standalone/package.json":                     `{"name":"app"}`,
+				".next/standalone/server.js":                        "console.log('standalone');",
+				".next/standalone/.next/required-server-files.json": `{"version":1}`,
+				".next/standalone/node_modules/next/package.json":   `{"name":"next"}`,
+			},
+			envs: map[string]string{"GOOGLE_WEB_PRUNE": "true"},
+			want: &builderoutput.WebFramework{
+				AdapterVersion: "0.1.0",
+				ServeMode:      builderoutput.WebFrameworkServeModeUnchanged,
+				PruneMode:      builderoutput.WebFrameworkPruneModeEnforced,
+				PruneResult:    builderoutput.WebFrameworkPruneResultDone,
+			},
+			wantPositiveRemoved: true,
+			wantPositiveKept:    true,
+		},
+		{
+			name: "adapter_version_prerelease_preserved",
+			files: map[string]string{
+				"package.json": `{"scripts":{"start":"node custom-server.js"}}`,
+				".cloudrun/bundle.yaml": `version: "v2"
+runConfig:
+  runCommand: "node .cloudrun/serve.js"
+metadata:
+  adapterVersion: "0.2.0-beta.1+build.3"
+  outputMode: "standalone"
+  projectDir: "."
+  distDir: ".next"
+  serverDir: ".next/standalone"
+outputFiles:
+  serverApp:
+    include:
+      - ".next/standalone"
+`,
+			},
+			want: &builderoutput.WebFramework{
+				AdapterVersion: "0.2.0-beta.1+build.3",
+				ServeMode:      builderoutput.WebFrameworkServeModeUnchanged,
+			},
+		},
+		{
+			name: "adapter_version_oversized_scrubbed_to_custom",
+			files: map[string]string{
+				"package.json": `{"scripts":{"start":"node custom-server.js"}}`,
+				".cloudrun/bundle.yaml": `version: "v2"
+runConfig:
+  runCommand: "node .cloudrun/serve.js"
+metadata:
+  adapterVersion: "` + strings.Repeat("a", 65) + `"
+  outputMode: "standalone"
+  projectDir: "."
+  distDir: ".next"
+  serverDir: ".next/standalone"
+outputFiles:
+  serverApp:
+    include:
+      - ".next/standalone"
+`,
+			},
+			want: &builderoutput.WebFramework{
+				AdapterVersion: "custom",
+				ServeMode:      builderoutput.WebFrameworkServeModeUnchanged,
+			},
+		},
+		{
+			name: "adapter_version_invalid_chars_scrubbed_to_custom",
+			files: map[string]string{
+				"package.json": `{"scripts":{"start":"node custom-server.js"}}`,
+				".cloudrun/bundle.yaml": `version: "v2"
+runConfig:
+  runCommand: "node .cloudrun/serve.js"
+metadata:
+  adapterVersion: "0.1.0 $(id)"
+  outputMode: "standalone"
+  projectDir: "."
+  distDir: ".next"
+  serverDir: ".next/standalone"
+outputFiles:
+  serverApp:
+    include:
+      - ".next/standalone"
+`,
+			},
+			want: &builderoutput.WebFramework{
+				AdapterVersion: "custom",
+				ServeMode:      builderoutput.WebFrameworkServeModeUnchanged,
+			},
+		},
+		{
+			name: "adapter_version_whitespace_only_stays_empty",
+			files: map[string]string{
+				"package.json": `{"scripts":{"start":"node custom-server.js"}}`,
+				".cloudrun/bundle.yaml": `version: "v2"
+runConfig:
+  runCommand: "node .cloudrun/serve.js"
+metadata:
+  adapterVersion: "   "
+  outputMode: "standalone"
+  projectDir: "."
+  distDir: ".next"
+  serverDir: ".next/standalone"
+outputFiles:
+  serverApp:
+    include:
+      - ".next/standalone"
+`,
+			},
+			want: &builderoutput.WebFramework{
+				ServeMode: builderoutput.WebFrameworkServeModeUnchanged,
+			},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			ws := t.TempDir()
+			setupWorkspaceFiles(t, ws, tc.files)
+
+			for _, rel := range tc.readOnlyDirs {
+				dir := filepath.Join(ws, filepath.FromSlash(rel))
+				if err := os.Chmod(dir, 0555); err != nil {
+					t.Fatalf("os.Chmod(%q, 0555) failed: %v", dir, err)
+				}
+				t.Cleanup(func() {
+					_ = os.Chmod(dir, 0755)
+				})
+			}
+
+			t.Setenv("GOOGLE_WEB_FRAMEWORKS", "true")
+			t.Setenv("GOOGLE_WEB_PRUNE", "")
+			t.Setenv("GOOGLE_ENTRYPOINT", "")
+			t.Setenv("GOOGLE_BUILDABLE", "")
+			for k, v := range tc.envs {
+				t.Setenv(k, v)
+			}
+
+			ctx := gcp.NewContext(gcp.WithApplicationRoot(ws))
+			if err := BuildFn(ctx); err != nil {
+				t.Fatalf("BuildFn(%s) returned error %v, want nil", tc.name, err)
+			}
+
+			got := ctx.WebFramework()
+			if tc.want == nil {
+				if got != nil {
+					t.Errorf("BuildFn(%s) WebFramework = %+v, want nil", tc.name, got)
+				}
+				return
+			}
+			if got == nil {
+				t.Fatalf("BuildFn(%s) WebFramework = nil, want %+v", tc.name, tc.want)
+			}
+			if tc.wantPositiveRemoved {
+				if got.PruneRemovedBytes <= 0 {
+					t.Errorf("BuildFn(%s) PruneRemovedBytes = %d, want > 0", tc.name, got.PruneRemovedBytes)
+				}
+				got.PruneRemovedBytes = 0
+			}
+			if tc.wantPositiveKept {
+				if got.PruneKeptBytes <= 0 {
+					t.Errorf("BuildFn(%s) PruneKeptBytes = %d, want > 0", tc.name, got.PruneKeptBytes)
+				}
+				got.PruneKeptBytes = 0
+			}
+			if diff := cmp.Diff(tc.want, got); diff != "" {
+				t.Errorf("BuildFn(%s) WebFramework diff (-want +got):\n%s", tc.name, diff)
+			}
+		})
+	}
+}
+
+func TestRecordedAdapterVersion(t *testing.T) {
+	testCases := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{name: "empty", input: "", want: ""},
+		{name: "whitespace_only", input: "  \t\n ", want: ""},
+		{name: "semver", input: "0.1.0", want: "0.1.0"},
+		{name: "semver_prerelease_and_build", input: "0.2.0-beta.1+build.3", want: "0.2.0-beta.1+build.3"},
+		{name: "dist_tag_with_underscore", input: "next_16-rc.1", want: "next_16-rc.1"},
+		{name: "trimmed_valid", input: " 0.1.0 ", want: "0.1.0"},
+		{name: "max_length_64", input: strings.Repeat("a", 64), want: strings.Repeat("a", 64)},
+		{name: "oversized_65", input: strings.Repeat("a", 65), want: "custom"},
+		{name: "oversized_50k", input: strings.Repeat("a", 50000), want: "custom"},
+		{name: "space_inside", input: "0.1.0 extra", want: "custom"},
+		{name: "newline_inside", input: "0.1.0\ninjected", want: "custom"},
+		{name: "control_char", input: "0.1.0\x00", want: "custom"},
+		{name: "shell_chars", input: "$(id)", want: "custom"},
+		{name: "path_slash", input: "../local/adapter", want: "custom"},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := recordedAdapterVersion(tc.input); got != tc.want {
+				t.Errorf("recordedAdapterVersion(%q) = %q, want %q", tc.input, got, tc.want)
+			}
+		})
 	}
 }
 

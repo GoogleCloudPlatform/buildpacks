@@ -31,6 +31,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/GoogleCloudPlatform/buildpacks/pkg/builderoutput"
 	gcp "github.com/GoogleCloudPlatform/buildpacks/pkg/gcpbuildpack"
 	"github.com/GoogleCloudPlatform/buildpacks/pkg/nodejs"
 	"github.com/GoogleCloudPlatform/buildpacks/pkg/webbundle"
@@ -50,6 +51,14 @@ const (
 	// ServeModeProject is the label value when serving from the unpruned
 	// project directory.
 	ServeModeProject = "project"
+
+	// customAdapterVersion is recorded in WebFramework telemetry in place of a
+	// bundle.yaml metadata.adapterVersion value that exceeds
+	// maxAdapterVersionLen or contains disallowed characters.
+	customAdapterVersion = "custom"
+	// maxAdapterVersionLen bounds metadata.adapterVersion recorded in
+	// BuilderOutput so an untrusted manifest cannot bloat or drop telemetry.
+	maxAdapterVersionLen = 64
 )
 
 var nextConfigFiles = []string{
@@ -129,46 +138,53 @@ func BuildFn(ctx *gcp.Context) error {
 		return nil
 	}
 
+	wf := &builderoutput.WebFramework{}
+	defer func() {
+		ctx.MergeWebFramework(wf)
+	}()
+
 	// STEP 1: Check (.cloudrun/bundle.yaml v2, stand-down rules, runtime
 	// manifest, standalone integrity).
 	schema, err := webbundle.ReadAndValidate(rootDir)
 	if errors.Is(err, webbundle.ErrExportMode) {
 		ctx.Warnf("[webbundle] Static export detected (outputMode: export in %s). Cloud Run requires a server process; skipping standalone bundle and leaving default start command unchanged.", webbundle.DefaultManifestRelPath)
+		wf.ServeMode = builderoutput.WebFrameworkServeModeExport
 		return nil
 	}
 	if err != nil {
 		ctx.Warnf("[webbundle] Invalid %s (%v); skipping web bundle processing and leaving default start command unchanged.", webbundle.DefaultManifestRelPath, err)
+		wf.ServeMode = builderoutput.WebFrameworkServeModeUnchanged
 		return nil
 	}
+	wf.AdapterVersion = recordedAdapterVersion(schema.Metadata.AdapterVersion)
 
 	appDir, err := nodejs.BuildableAppDir(rootDir)
 	if err != nil {
 		ctx.Warnf("[webbundle] Standing down (%v); leaving default start command unchanged.", err)
+		wf.ServeMode = builderoutput.WebFrameworkServeModeUnchanged
 		return nil
 	}
 	standDownReason, err := nodejs.WebStandDownReason(ctx, appDir)
 	if err != nil {
 		ctx.Warnf("[webbundle] Failed to inspect start configuration (%v); standing down and leaving default start command unchanged.", err)
+		wf.ServeMode = builderoutput.WebFrameworkServeModeUnchanged
 		return nil
 	}
 	if standDownReason != "" {
 		ctx.Warnf("[webbundle] Standing down (%s); leaving user start command unchanged.", standDownReason)
+		wf.ServeMode = builderoutput.WebFrameworkServeModeUnchanged
 		return nil
 	}
 
 	if err := webbundle.CheckRuntimeManifest(rootDir, schema); err != nil {
 		ctx.Warnf("[webbundle] Corrupt runtime manifest (%v); leaving default start command unchanged.", err)
+		wf.ServeMode = builderoutput.WebFrameworkServeModeUnchanged
 		return nil
 	}
 
 	if err := verifyServeScriptIfUsed(rootDir, schema); err != nil {
 		ctx.Warnf("[webbundle] Missing or invalid .cloudrun/serve.js (%v); leaving default start command unchanged.", err)
-		return nil
-	}
-
-	if err := webbundle.CheckStandalone(rootDir, schema); err != nil {
-		ctx.Warnf("[webbundle] Standalone integrity check failed (%v); skipping pruning.", err)
-		fallbackToProjectModeIfValid(ctx, rootDir, schema)
+		wf.ServeMode = builderoutput.WebFrameworkServeModeUnchanged
 		return nil
 	}
 
@@ -177,9 +193,18 @@ func BuildFn(ctx *gcp.Context) error {
 		ctx.Warnf("[webbundle] Unrecognized %s=%q; defaulting to %q.", webbundle.EnvWebPrune, rawPruneMode, webbundle.PruneModeReportOnly)
 	}
 	pruneMode := webbundle.NormalizePruneMode(rawPruneMode)
+	wf.PruneMode = pruneModeValue(pruneMode)
+
+	if err := webbundle.CheckStandalone(rootDir, schema); err != nil {
+		ctx.Warnf("[webbundle] Standalone integrity check failed (%v); skipping pruning.", err)
+		wf.PruneResult = builderoutput.WebFrameworkPruneResultFailed
+		wf.ServeMode = fallbackServeMode(fallbackToProjectModeIfValid(ctx, rootDir, schema))
+		return nil
+	}
 
 	if err := webbundle.CheckBootPackageJSON(rootDir, schema, pruneMode); err != nil {
 		ctx.Warnf("[webbundle] Missing boot package.json (%v); leaving default start command unchanged.", err)
+		wf.ServeMode = builderoutput.WebFrameworkServeModeUnchanged
 		return nil
 	}
 
@@ -187,7 +212,8 @@ func BuildFn(ctx *gcp.Context) error {
 	if pruneMode == webbundle.PruneModeTrue {
 		if err := webbundle.MergeCopy(rootDir, schema.OutputFiles.ServerApp.Copy); err != nil {
 			ctx.Warnf("[webbundle] Failed to copy static/public assets into standalone directory (%v); skipping pruning.", err)
-			fallbackToProjectModeIfValid(ctx, rootDir, schema)
+			wf.PruneResult = builderoutput.WebFrameworkPruneResultFailed
+			wf.ServeMode = fallbackServeMode(fallbackToProjectModeIfValid(ctx, rootDir, schema))
 			return nil
 		}
 	}
@@ -196,22 +222,34 @@ func BuildFn(ctx *gcp.Context) error {
 	stats, err := webbundle.Prune(rootDir, schema, pruneMode)
 	if err != nil {
 		ctx.Warnf("[webbundle] Image pruning failed in mode %s (%v); falling back.", pruneMode, err)
-		fallbackToProjectModeIfValid(ctx, rootDir, schema)
+		wf.PruneResult = builderoutput.WebFrameworkPruneResultFailed
+		wf.ServeMode = fallbackServeMode(fallbackToProjectModeIfValid(ctx, rootDir, schema))
 		return nil
+	}
+	wf.PruneResult = builderoutput.WebFrameworkPruneResultDone
+	if stats != nil {
+		wf.PruneRemovedBytes = stats.RemovedBytes
+		wf.PruneKeptBytes = stats.KeptBytes
+		wf.PruneUntracedDataFiles = len(stats.UntracedDataFiles) > 0
 	}
 	logPruneStats(ctx, stats)
 
 	// STEP 4: Start command & image labels (CNB web process; last writer wins).
+	wf.ServeMode = builderoutput.WebFrameworkServeModeUnchanged
 	switch pruneMode {
 	case webbundle.PruneModeTrue:
-		applyStartCommandAndLabels(ctx, schema.RunConfig.RunCommand, ServeModeStandalone)
+		if applyStartCommandAndLabels(ctx, schema.RunConfig.RunCommand, ServeModeStandalone) {
+			wf.ServeMode = builderoutput.WebFrameworkServeModeStandalone
+		}
 	case webbundle.PruneModeReportOnly, webbundle.PruneModeFalse:
 		if schema.RunConfig.ProjectRunCommand != "" {
 			if err := webbundle.CheckProjectFallbackFiles(rootDir, schema); err != nil {
 				ctx.Warnf("[webbundle] Project mode requirements not met (%v); leaving default start command unchanged.", err)
 				return nil
 			}
-			applyStartCommandAndLabels(ctx, schema.RunConfig.ProjectRunCommand, ServeModeProject)
+			if applyStartCommandAndLabels(ctx, schema.RunConfig.ProjectRunCommand, ServeModeProject) {
+				wf.ServeMode = builderoutput.WebFrameworkServeModeProject
+			}
 		}
 	}
 	return nil
@@ -235,28 +273,75 @@ func verifyServeScriptIfUsed(rootDir string, schema *webbundle.BundleSchema) err
 	return nil
 }
 
-func fallbackToProjectModeIfValid(ctx *gcp.Context, rootDir string, schema *webbundle.BundleSchema) {
+func fallbackToProjectModeIfValid(ctx *gcp.Context, rootDir string, schema *webbundle.BundleSchema) bool {
 	if schema.RunConfig.ProjectRunCommand == "" {
-		return
+		return false
 	}
 	if err := webbundle.CheckProjectFallbackFiles(rootDir, schema); err != nil {
 		ctx.Warnf("[webbundle] Fallback project mode requirements not met (%v); leaving default start command unchanged.", err)
-		return
+		return false
 	}
-	applyStartCommandAndLabels(ctx, schema.RunConfig.ProjectRunCommand, ServeModeProject)
+	return applyStartCommandAndLabels(ctx, schema.RunConfig.ProjectRunCommand, ServeModeProject)
 }
 
-func applyStartCommandAndLabels(ctx *gcp.Context, cmdStr, serveMode string) {
+func applyStartCommandAndLabels(ctx *gcp.Context, cmdStr, serveMode string) bool {
 	parsedCmd, err := webbundle.ParseCommand(cmdStr)
 	if err != nil {
 		ctx.Warnf("[webbundle] Invalid run command %q (%v); leaving default start command unchanged.", cmdStr, err)
-		return
+		return false
 	}
 	ctx.AddWebProcess(parsedCmd)
 	if webbundle.UsesServeJS(cmdStr) {
 		ctx.AddLabel(LabelWebCacheGuard, "true")
 		ctx.AddLabel(LabelWebServeMode, serveMode)
 	}
+	return true
+}
+
+func pruneModeValue(mode string) string {
+	switch mode {
+	case webbundle.PruneModeTrue:
+		return builderoutput.WebFrameworkPruneModeEnforced
+	case webbundle.PruneModeFalse:
+		return builderoutput.WebFrameworkPruneModeOff
+	default:
+		return builderoutput.WebFrameworkPruneModeReportOnly
+	}
+}
+
+func fallbackServeMode(fellBack bool) string {
+	if fellBack {
+		return builderoutput.WebFrameworkServeModeProject
+	}
+	return builderoutput.WebFrameworkServeModeUnchanged
+}
+
+// recordedAdapterVersion bounds and validates metadata.adapterVersion from
+// .cloudrun/bundle.yaml before recording it in BuilderOutput. Empty or
+// whitespace-only values stay empty; values longer than maxAdapterVersionLen or
+// containing characters outside [0-9A-Za-z._+-] are replaced with
+// customAdapterVersion.
+func recordedAdapterVersion(v string) string {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return ""
+	}
+	if len(v) > maxAdapterVersionLen {
+		return customAdapterVersion
+	}
+	for i := 0; i < len(v); i++ {
+		if !isAllowedAdapterVersionByte(v[i]) {
+			return customAdapterVersion
+		}
+	}
+	return v
+}
+
+func isAllowedAdapterVersionByte(b byte) bool {
+	return (b >= '0' && b <= '9') ||
+		(b >= 'A' && b <= 'Z') ||
+		(b >= 'a' && b <= 'z') ||
+		b == '.' || b == '_' || b == '+' || b == '-'
 }
 
 func logPruneStats(ctx *gcp.Context, stats *webbundle.PruneStats) {

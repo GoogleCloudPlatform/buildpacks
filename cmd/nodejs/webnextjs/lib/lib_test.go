@@ -25,6 +25,7 @@ import (
 	bpt "github.com/GoogleCloudPlatform/buildpacks/internal/buildpacktest"
 	"github.com/GoogleCloudPlatform/buildpacks/internal/mockprocess"
 	bmd "github.com/GoogleCloudPlatform/buildpacks/pkg/buildermetadata"
+	"github.com/GoogleCloudPlatform/buildpacks/pkg/builderoutput"
 	gcp "github.com/GoogleCloudPlatform/buildpacks/pkg/gcpbuildpack"
 	"github.com/GoogleCloudPlatform/buildpacks/pkg/nodejs"
 	"github.com/google/go-cmp/cmp"
@@ -1152,6 +1153,194 @@ func TestResolveAdapterSpec(t *testing.T) {
 			}
 			if gotVersion != tc.wantVersion {
 				t.Errorf("resolveAdapterSpec() [%s] version = %q, want %q", tc.name, gotVersion, tc.wantVersion)
+			}
+		})
+	}
+}
+
+func TestBuildWebFramework(t *testing.T) {
+	const installCmd = "npm install --prefix web_nextjs_adapter @google-cloud/adapter-nextjs@0.1.0"
+
+	testCases := []struct {
+		name           string
+		files          map[string]string
+		dirs           []string
+		envs           map[string]string
+		writeHomeNPMRC bool
+		mocks          []*mockprocess.Mock
+		want           *builderoutput.WebFramework
+	}{
+		{
+			name: "adapter_active",
+			files: map[string]string{
+				"package.json": `{"scripts":{"build":"next build","start":"next start"},"dependencies":{"next":"16.4.0"}}`,
+			},
+			writeHomeNPMRC: true,
+			want: &builderoutput.WebFramework{
+				Outcome: builderoutput.WebFrameworkOutcomeAdapterActive,
+			},
+		},
+		{
+			name: "function_target_not_recorded",
+			files: map[string]string{
+				"package.json": `{"scripts":{"build":"next build"},"dependencies":{"next":"16.4.0"}}`,
+			},
+			envs:           map[string]string{"GOOGLE_FUNCTION_TARGET": "myFunc"},
+			writeHomeNPMRC: true,
+			want:           nil,
+		},
+		{
+			name: "legacy_adapter_stand_down",
+			files: map[string]string{
+				"package.json": `{"dependencies":{"next":"16.4.0","@apphosting/adapter-nextjs":"14.0.0"}}`,
+			},
+			writeHomeNPMRC: true,
+			want: &builderoutput.WebFramework{
+				Outcome:         builderoutput.WebFrameworkOutcomeStoodDown,
+				StandDownReason: builderoutput.WebFrameworkStandDownLegacyAdapter,
+			},
+		},
+		{
+			name: "unsupported_version_stand_down",
+			files: map[string]string{
+				"package.json": `{"dependencies":{"next":"15.2.0"}}`,
+			},
+			writeHomeNPMRC: true,
+			want: &builderoutput.WebFramework{
+				Outcome:         builderoutput.WebFrameworkOutcomeStoodDown,
+				StandDownReason: builderoutput.WebFrameworkStandDownUnsupportedVersion,
+			},
+		},
+		{
+			name: "custom_server_stand_down",
+			files: map[string]string{
+				"package.json": `{"scripts":{"build":"next build","start":"node custom-server.js"},"dependencies":{"next":"16.4.0"}}`,
+			},
+			writeHomeNPMRC: true,
+			want: &builderoutput.WebFramework{
+				Outcome:         builderoutput.WebFrameworkOutcomeStoodDown,
+				StandDownReason: builderoutput.WebFrameworkStandDownCustomServer,
+			},
+		},
+		{
+			name: "prestart_stand_down",
+			files: map[string]string{
+				"package.json": `{"scripts":{"build":"next build","prestart":"prisma migrate deploy","start":"next start"},"dependencies":{"next":"16.4.0"}}`,
+			},
+			writeHomeNPMRC: true,
+			want: &builderoutput.WebFramework{
+				Outcome:         builderoutput.WebFrameworkOutcomeStoodDown,
+				StandDownReason: builderoutput.WebFrameworkStandDownCustomServer,
+			},
+		},
+		{
+			name: "ar_npmrc_generation_failed",
+			files: map[string]string{
+				"package.json": `{"scripts":{"build":"next build","start":"next start"},"dependencies":{"next":"16.4.0"}}`,
+			},
+			dirs:           []string{".npmrc"},
+			writeHomeNPMRC: false,
+			want: &builderoutput.WebFramework{
+				Outcome:         builderoutput.WebFrameworkOutcomeStoodDown,
+				StandDownReason: builderoutput.WebFrameworkStandDownAdapterInstallFailed,
+			},
+		},
+		{
+			name: "copy_project_npmrc_failed",
+			files: map[string]string{
+				"package.json": `{"scripts":{"build":"next build","start":"next start"},"dependencies":{"next":"16.4.0"}}`,
+			},
+			dirs:           []string{".npmrc"},
+			writeHomeNPMRC: true,
+			want: &builderoutput.WebFramework{
+				Outcome:         builderoutput.WebFrameworkOutcomeStoodDown,
+				StandDownReason: builderoutput.WebFrameworkStandDownAdapterInstallFailed,
+			},
+		},
+		{
+			name: "npm_install_failed",
+			files: map[string]string{
+				"package.json": `{"scripts":{"build":"next build","start":"next start"},"dependencies":{"next":"16.4.0"}}`,
+			},
+			writeHomeNPMRC: true,
+			mocks: []*mockprocess.Mock{
+				mockprocess.New(installCmd, mockprocess.WithExitCode(1), mockprocess.WithStderr("npm ERR! 404")),
+			},
+			want: &builderoutput.WebFramework{
+				Outcome:         builderoutput.WebFrameworkOutcomeStoodDown,
+				StandDownReason: builderoutput.WebFrameworkStandDownAdapterInstallFailed,
+			},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Cleanup(bmd.Reset)
+			appDir := t.TempDir()
+			bpDir := t.TempDir()
+			homeDir := t.TempDir()
+
+			if tc.writeHomeNPMRC {
+				if err := os.WriteFile(filepath.Join(homeDir, ".npmrc"), nil, 0644); err != nil {
+					t.Fatalf("os.WriteFile(home .npmrc) failed: %v", err)
+				}
+			}
+			t.Setenv("HOME", homeDir)
+			t.Setenv("GOOGLE_FUNCTION_TARGET", "")
+			t.Setenv("GOOGLE_ENTRYPOINT", "")
+			t.Setenv("GOOGLE_BUILDABLE", "")
+			for k, v := range tc.envs {
+				t.Setenv(k, v)
+			}
+
+			for rel, content := range tc.files {
+				abs := filepath.Join(appDir, filepath.FromSlash(rel))
+				if err := os.MkdirAll(filepath.Dir(abs), 0755); err != nil {
+					t.Fatalf("os.MkdirAll(%q) failed: %v", filepath.Dir(abs), err)
+				}
+				if err := os.WriteFile(abs, []byte(content), 0644); err != nil {
+					t.Fatalf("os.WriteFile(%q) failed: %v", abs, err)
+				}
+			}
+			for _, rel := range tc.dirs {
+				abs := filepath.Join(appDir, filepath.FromSlash(rel))
+				if err := os.MkdirAll(abs, 0755); err != nil {
+					t.Fatalf("os.MkdirAll(%q) failed: %v", abs, err)
+				}
+			}
+
+			mocks := tc.mocks
+			if mocks == nil {
+				mocks = []*mockprocess.Mock{
+					mockprocess.New(installCmd, mockprocess.WithStdout("installed")),
+				}
+			}
+			eCmd, err := mockprocess.NewExecCmd(mocks...)
+			if err != nil {
+				t.Fatalf("mockprocess.NewExecCmd() failed: %v", err)
+			}
+
+			origWd, err := os.Getwd()
+			if err != nil {
+				t.Fatalf("os.Getwd() failed: %v", err)
+			}
+			if err := os.Chdir(bpDir); err != nil {
+				t.Fatalf("os.Chdir(%q) failed: %v", bpDir, err)
+			}
+			t.Cleanup(func() {
+				_ = os.Chdir(origWd)
+			})
+
+			ctx := gcp.NewContext(
+				gcp.WithApplicationRoot(appDir),
+				gcp.WithBuildpackRoot(bpDir),
+				gcp.WithExecCmd(eCmd),
+			)
+			if err := BuildFn(ctx); err != nil {
+				t.Fatalf("BuildFn(%s) returned error %v, want nil", tc.name, err)
+			}
+			if diff := cmp.Diff(tc.want, ctx.WebFramework()); diff != "" {
+				t.Errorf("BuildFn(%s) WebFramework diff (-want +got):\n%s", tc.name, diff)
 			}
 		})
 	}
