@@ -12,8 +12,8 @@ gae_runtimes = {
     "python311": "3.11.18",
     "python312": "3.12.16",
     "python313": "3.13.18",
-    "python314": "3.14.10",
-    "python315": "3.15.2",
+    "python314": "3.14.11",
+    "python315": "3.15.3",
 }
 
 gcf_runtimes = {
@@ -24,8 +24,8 @@ gcf_runtimes = {
     "python311": "3.11.18",
     "python312": "3.12.16",
     "python313": "3.13.18",
-    "python314": "3.14.10",
-    "python315": "3.15.2",
+    "python314": "3.14.11",
+    "python315": "3.15.3",
 }
 
 flex_runtimes = {
@@ -35,8 +35,8 @@ flex_runtimes = {
     "python311": "3.11.18",
     "python312": "3.12.16",
     "python313": "3.13.18",
-    "python314": "3.14.10",
-    "python315": "3.15.2",
+    "python314": "3.14.11",
+    "python315": "3.15.3",
 }
 
 version_to_stack = {
