@@ -87,6 +87,7 @@ func BuildFn(ctx *gcp.Context) error {
 	if err != nil {
 		return err
 	}
+	nodejs.RecordNextJSFrameworkMetadata(ctx, pjs)
 	if err := upgradeNPM(ctx, pjs); err != nil {
 		vendorError := ""
 		if vendorNpmDeps {

@@ -70,6 +70,7 @@ func BuildFn(ctx *gcp.Context) error {
 	if err != nil {
 		return err
 	}
+	nodejs.RecordNextJSFrameworkMetadata(ctx, pjs)
 
 	if err := installBun(ctx, pjs); err != nil {
 		return gcp.InternalErrorf("installing bun: %w", err)

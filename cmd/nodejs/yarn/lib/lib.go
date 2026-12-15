@@ -72,6 +72,7 @@ func BuildFn(ctx *gcp.Context) error {
 	if err != nil {
 		return err
 	}
+	nodejs.RecordNextJSFrameworkMetadata(ctx, pjs)
 
 	if err := installYarn(ctx, pjs); err != nil {
 		return fmt.Errorf("installing Yarn: %w", err)

@@ -15,14 +15,19 @@
 package lib
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	bpt "github.com/GoogleCloudPlatform/buildpacks/internal/buildpacktest"
 	"github.com/GoogleCloudPlatform/buildpacks/internal/mockprocess"
+	bmd "github.com/GoogleCloudPlatform/buildpacks/pkg/buildermetadata"
 	"github.com/GoogleCloudPlatform/buildpacks/pkg/env"
 	gcp "github.com/GoogleCloudPlatform/buildpacks/pkg/gcpbuildpack"
 	"github.com/GoogleCloudPlatform/buildpacks/pkg/nodejs"
+	"github.com/google/go-cmp/cmp"
+	"github.com/buildpacks/libcnb/v2"
 )
 
 func TestDetect(t *testing.T) {
@@ -226,6 +231,88 @@ func TestBuild(t *testing.T) {
 
 			if tc.wantLogSubstring != "" && !strings.Contains(result.Output, tc.wantLogSubstring) {
 				t.Errorf("%s: build output = %q, want substring %q", tc.name, result.Output, tc.wantLogSubstring)
+			}
+		})
+	}
+}
+
+func TestBuildNextJSFrameworkMetadata(t *testing.T) {
+	originalInstallBun := installBun
+	t.Cleanup(func() { installBun = originalInstallBun })
+	installBun = func(ctx *gcp.Context, pjs *nodejs.PackageJSON) error {
+		return nil
+	}
+
+	testCases := []struct {
+		name          string
+		packageJSON   string
+		buildExitCode int
+		wantErr       bool
+		wantMetadata  map[bmd.MetadataID]bmd.MetadataValue
+	}{
+		{
+			name:         "nextjs_success",
+			packageJSON:  `{"scripts":{"build":"next build","start":"next start"},"dependencies":{"next":"16.4.0"}}`,
+			wantMetadata: map[bmd.MetadataID]bmd.MetadataValue{bmd.PackageManager: "bun", bmd.FrameworkName: "nextjs"},
+		},
+		{
+			name:          "nextjs_build_failure_retains_framework_name",
+			packageJSON:   `{"scripts":{"build":"next build","start":"next start"},"dependencies":{"next":"16.4.0"}}`,
+			buildExitCode: 1,
+			wantErr:       true,
+			wantMetadata:  map[bmd.MetadataID]bmd.MetadataValue{bmd.PackageManager: "bun", bmd.FrameworkName: "nextjs"},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			bmd.Reset()
+			t.Cleanup(bmd.Reset)
+
+			appDir, bpDir, layersDir, homeDir := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
+			for p, c := range map[string]string{
+				filepath.Join(homeDir, ".npmrc"):      "",
+				filepath.Join(appDir, "package.json"): tc.packageJSON,
+				filepath.Join(appDir, "bun.lock"):     "{}",
+			} {
+				if err := os.WriteFile(p, []byte(c), 0644); err != nil {
+					t.Fatalf("%s: os.WriteFile(%q) failed: %v", tc.name, p, err)
+				}
+			}
+			t.Setenv("HOME", homeDir)
+
+			eCmd, err := mockprocess.NewExecCmd(
+				mockprocess.New(`^bun install.*`, mockprocess.WithExitCode(0)),
+				mockprocess.New(`^bun run build$`, mockprocess.WithExitCode(tc.buildExitCode)),
+			)
+			if err != nil {
+				t.Fatalf("%s: mockprocess.NewExecCmd() failed: %v", tc.name, err)
+			}
+			origWd, err := os.Getwd()
+			if err != nil {
+				t.Fatalf("%s: os.Getwd() failed: %v", tc.name, err)
+			}
+			if err := os.Chdir(appDir); err != nil {
+				t.Fatalf("%s: os.Chdir(%q) failed: %v", tc.name, appDir, err)
+			}
+			t.Cleanup(func() { _ = os.Chdir(origWd) })
+
+			ctx := gcp.NewContext(
+				gcp.WithApplicationRoot(appDir),
+				gcp.WithBuildpackRoot(bpDir),
+				gcp.WithBuildContext(libcnb.BuildContext{Layers: libcnb.Layers{Path: layersDir}}),
+				gcp.WithExecCmd(eCmd),
+			)
+			if err := BuildFn(ctx); (err != nil) != tc.wantErr {
+				t.Fatalf("%s: BuildFn() err = %v, wantErr = %v", tc.name, err, tc.wantErr)
+			}
+
+			got := map[bmd.MetadataID]bmd.MetadataValue{}
+			bmd.GlobalBuilderMetadata().ForEachValue(func(id bmd.MetadataID, v bmd.MetadataValue) {
+				got[id] = v
+			})
+			if diff := cmp.Diff(tc.wantMetadata, got); diff != "" {
+				t.Errorf("%s: BuildFn() metadata diff (-want +got):\n%s", tc.name, diff)
 			}
 		})
 	}

@@ -28,6 +28,8 @@ import (
 	"github.com/GoogleCloudPlatform/buildpacks/pkg/env"
 	gcp "github.com/GoogleCloudPlatform/buildpacks/pkg/gcpbuildpack"
 	"github.com/GoogleCloudPlatform/buildpacks/pkg/nodejs"
+	"github.com/google/go-cmp/cmp"
+	"github.com/buildpacks/libcnb/v2"
 )
 
 func TestDetect(t *testing.T) {
@@ -725,5 +727,99 @@ func TestStripNextCompilerCacheSkipsSymlinkDir(t *testing.T) {
 
 	if _, err := os.Stat(targetWebpack); err != nil {
 		t.Errorf("stat(%q) err = %v, want nil (symlink target must not be modified)", targetWebpack, err)
+	}
+}
+
+func TestBuildNextJSFrameworkMetadata(t *testing.T) {
+	testCases := []struct {
+		name          string
+		packageJSON   string
+		envs          map[string]string
+		buildExitCode int
+		wantErr       bool
+		wantMetadata  map[buildermetadata.MetadataID]buildermetadata.MetadataValue
+	}{
+		{
+			name:         "nextjs_success",
+			packageJSON:  `{"scripts":{"build":"next build","start":"next start"},"dependencies":{"next":"16.4.0"}}`,
+			wantMetadata: map[buildermetadata.MetadataID]buildermetadata.MetadataValue{buildermetadata.PackageManager: "npm", buildermetadata.LockFile: "package-lock.json", buildermetadata.LayerCacheStatus: "cold", buildermetadata.FrameworkName: "nextjs"},
+		},
+		{
+			name:          "nextjs_build_failure_retains_framework_name",
+			packageJSON:   `{"scripts":{"build":"next build","start":"next start"},"dependencies":{"next":"16.4.0"}}`,
+			buildExitCode: 1,
+			wantErr:       true,
+			wantMetadata:  map[buildermetadata.MetadataID]buildermetadata.MetadataValue{buildermetadata.PackageManager: "npm", buildermetadata.LockFile: "package-lock.json", buildermetadata.LayerCacheStatus: "cold", buildermetadata.FrameworkName: "nextjs"},
+		},
+		{
+			name:         "non_nextjs_app",
+			packageJSON:  `{"scripts":{"start":"node index.js"},"dependencies":{"express":"^4.0.0"}}`,
+			wantMetadata: map[buildermetadata.MetadataID]buildermetadata.MetadataValue{buildermetadata.PackageManager: "npm", buildermetadata.LockFile: "package-lock.json", buildermetadata.LayerCacheStatus: "cold"},
+		},
+		{
+			name:         "fah_does_not_set_framework_name",
+			packageJSON:  `{"scripts":{"build":"next build","start":"next start"},"dependencies":{"next":"16.4.0"}}`,
+			envs:         map[string]string{env.XGoogleTargetPlatform: env.TargetPlatformFAH},
+			wantMetadata: map[buildermetadata.MetadataID]buildermetadata.MetadataValue{buildermetadata.PackageManager: "npm", buildermetadata.LockFile: "package-lock.json", buildermetadata.LayerCacheStatus: "cold"},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			buildermetadata.Reset()
+			t.Cleanup(buildermetadata.Reset)
+
+			appDir, bpDir, layersDir, homeDir := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
+			for p, c := range map[string]string{
+				filepath.Join(homeDir, ".npmrc"):           "",
+				filepath.Join(appDir, "package.json"):      tc.packageJSON,
+				filepath.Join(appDir, "package-lock.json"): `{"lockfileVersion":3,"packages":{}}`,
+			} {
+				if err := os.WriteFile(p, []byte(c), 0644); err != nil {
+					t.Fatalf("%s: os.WriteFile(%q) failed: %v", tc.name, p, err)
+				}
+			}
+			t.Setenv("HOME", homeDir)
+			for k, v := range tc.envs {
+				t.Setenv(k, v)
+			}
+
+			eCmd, err := mockprocess.NewExecCmd(
+				mockprocess.New(`^node -v$`, mockprocess.WithStdout("v22.0.0")),
+				mockprocess.New(`^npm --version$`, mockprocess.WithStdout("10.0.0")),
+				mockprocess.New(`^npm (ci|install) .*`, mockprocess.WithExitCode(0)),
+				mockprocess.New(`^npm run build$`, mockprocess.WithExitCode(tc.buildExitCode)),
+			)
+			if err != nil {
+				t.Fatalf("%s: mockprocess.NewExecCmd() failed: %v", tc.name, err)
+			}
+			origWd, err := os.Getwd()
+			if err != nil {
+				t.Fatalf("%s: os.Getwd() failed: %v", tc.name, err)
+			}
+			if err := os.Chdir(appDir); err != nil {
+				t.Fatalf("%s: os.Chdir(%q) failed: %v", tc.name, appDir, err)
+			}
+			t.Cleanup(func() { _ = os.Chdir(origWd) })
+
+			ctx := gcp.NewContext(
+				gcp.WithApplicationRoot(appDir),
+				gcp.WithBuildpackRoot(bpDir),
+				gcp.WithBuildContext(libcnb.BuildContext{Layers: libcnb.Layers{Path: layersDir}}),
+				gcp.WithCapability(nodejs.NPMCacheCopierCapability, nodejs.MakerNPMCacheCopier{}),
+				gcp.WithExecCmd(eCmd),
+			)
+			if err := BuildFn(ctx); (err != nil) != tc.wantErr {
+				t.Fatalf("%s: BuildFn() err = %v, wantErr = %v", tc.name, err, tc.wantErr)
+			}
+
+			got := map[buildermetadata.MetadataID]buildermetadata.MetadataValue{}
+			buildermetadata.GlobalBuilderMetadata().ForEachValue(func(id buildermetadata.MetadataID, v buildermetadata.MetadataValue) {
+				got[id] = v
+			})
+			if diff := cmp.Diff(tc.wantMetadata, got); diff != "" {
+				t.Errorf("%s: BuildFn() metadata diff (-want +got):\n%s", tc.name, diff)
+			}
+		})
 	}
 }

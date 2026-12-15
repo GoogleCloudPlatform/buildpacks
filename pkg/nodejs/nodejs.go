@@ -24,6 +24,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/GoogleCloudPlatform/buildpacks/pkg/buildermetadata"
 	"github.com/GoogleCloudPlatform/buildpacks/pkg/cache"
 	"github.com/GoogleCloudPlatform/buildpacks/pkg/env"
 	"github.com/GoogleCloudPlatform/buildpacks/pkg/firebase/apphostingschema"
@@ -772,4 +773,56 @@ func IsAngularApplication(appDir string) (bool, error) {
 		}
 	}
 	return false, nil
+}
+
+// RecordNextJSFrameworkMetadata records FrameworkName="nextjs" in builder
+// metadata when the target application declares "next" in dependencies or
+// devDependencies.
+//
+// Resolution order matches cmd/nodejs/webnextjs/lib/lib.go: when
+// GOOGLE_BUILDABLE targets a subdirectory, its package.json is checked first
+// and rootPJS is consulted only when the subdirectory has no package.json or an
+// Nx workspace (nx.json) exists at the application root; an invalid or escaping
+// GOOGLE_BUILDABLE suppresses recording.
+//
+// It is a no-op on Firebase App Hosting (where the firebase* buildpacks manage
+// framework metadata) and sets only FrameworkName so it neither duplicates nor
+// overwrites FrameworkVersion, AdapterName, or AdapterVersion recorded by
+// framework buildpacks.
+func RecordNextJSFrameworkMetadata(ctx *gcp.Context, rootPJS *PackageJSON) {
+	if env.IsFAH() {
+		return
+	}
+	if ctx != nil && ctx.ApplicationRoot() != "" {
+		appDir, ok, err := BuildableSubdir(ctx.ApplicationRoot())
+		if err != nil {
+			return
+		}
+		if ok {
+			appPJS, err := ReadPackageJSONIfExists(appDir)
+			if err != nil {
+				return
+			}
+			if hasPackageDependency(appPJS, "next") {
+				buildermetadata.GlobalBuilderMetadata().SetValue(buildermetadata.FrameworkName, "nextjs")
+				return
+			}
+			if appPJS != nil {
+				nxExists, err := ctx.FileExists(ctx.ApplicationRoot(), "nx.json")
+				if err != nil || !nxExists {
+					return
+				}
+			}
+		}
+	}
+	if hasPackageDependency(rootPJS, "next") {
+		buildermetadata.GlobalBuilderMetadata().SetValue(buildermetadata.FrameworkName, "nextjs")
+	}
+}
+
+func hasPackageDependency(pjs *PackageJSON, pkg string) bool {
+	if pjs == nil {
+		return false
+	}
+	return strings.TrimSpace(pjs.Dependencies[pkg]) != "" || strings.TrimSpace(pjs.DevDependencies[pkg]) != ""
 }

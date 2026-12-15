@@ -71,6 +71,7 @@ func BuildFn(ctx *gcp.Context) error {
 	if err != nil {
 		return err
 	}
+	nodejs.RecordNextJSFrameworkMetadata(ctx, pjs)
 
 	if err := installPNPM(ctx, pjs); err != nil {
 		return gcp.InternalErrorf("installing pnpm: %w", err)

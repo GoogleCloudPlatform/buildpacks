@@ -22,6 +22,7 @@ import (
 	"testing"
 	"testing/quick"
 
+	"github.com/GoogleCloudPlatform/buildpacks/pkg/buildermetadata"
 	"github.com/GoogleCloudPlatform/buildpacks/pkg/env"
 	"github.com/GoogleCloudPlatform/buildpacks/pkg/firebase/apphostingschema"
 	"github.com/google/go-cmp/cmp"
@@ -1336,6 +1337,174 @@ func TestShouldPrunePnpmBun(t *testing.T) {
 			ctx := gcp.NewContext(gcp.WithApplicationRoot(t.TempDir()))
 			if got := ShouldPrunePnpmBun(ctx, tc.pjs, tc.buildNodeEnv, tc.nodeEnvPresent); got != tc.want {
 				t.Errorf("ShouldPrunePnpmBun(_, _, %q, %t) = %t, want %t", tc.buildNodeEnv, tc.nodeEnvPresent, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestRecordNextJSFrameworkMetadata(t *testing.T) {
+	wantNextJS := map[buildermetadata.MetadataID]buildermetadata.MetadataValue{buildermetadata.FrameworkName: "nextjs"}
+	wantEmpty := map[buildermetadata.MetadataID]buildermetadata.MetadataValue{}
+
+	testCases := []struct {
+		name           string
+		files          map[string]string
+		outsideNextApp bool
+		escapeSymlink  bool
+		nilCtx         bool
+		envs           map[string]string
+		seedMetadata   map[buildermetadata.MetadataID]buildermetadata.MetadataValue
+		wantMetadata   map[buildermetadata.MetadataID]buildermetadata.MetadataValue
+	}{
+		{
+			name:         "root_dependencies_next",
+			files:        map[string]string{"package.json": `{"dependencies":{"next":"^16.4.0"}}`},
+			wantMetadata: wantNextJS,
+		},
+		{
+			name:         "root_dev_dependencies_next",
+			files:        map[string]string{"package.json": `{"devDependencies":{"next":"15.2.0"}}`},
+			wantMetadata: wantNextJS,
+		},
+		{
+			name: "monorepo_google_buildable_next",
+			files: map[string]string{
+				"package.json":          `{"private":true,"workspaces":["apps/*"]}`,
+				"apps/web/package.json": `{"dependencies":{"next":"16.4.0"}}`,
+			},
+			envs:         map[string]string{env.Buildable: "apps/web"},
+			wantMetadata: wantNextJS,
+		},
+		{
+			name: "monorepo_non_nextjs_service_with_root_next_does_not_record",
+			files: map[string]string{
+				"package.json":          `{"private":true,"dependencies":{"next":"16.4.0"}}`,
+				"apps/api/package.json": `{"dependencies":{"express":"^4.0.0"}}`,
+			},
+			envs:         map[string]string{env.Buildable: "apps/api"},
+			wantMetadata: wantEmpty,
+		},
+		{
+			name: "monorepo_nx_workspace_falls_back_to_root_next",
+			files: map[string]string{
+				"package.json":          `{"private":true,"dependencies":{"next":"16.4.0"}}`,
+				"nx.json":               `{}`,
+				"apps/api/package.json": `{"dependencies":{"express":"^4.0.0"}}`,
+			},
+			envs:         map[string]string{env.Buildable: "apps/api"},
+			wantMetadata: wantNextJS,
+		},
+		{
+			name: "monorepo_subdir_without_package_json_falls_back_to_root_next",
+			files: map[string]string{
+				"package.json":      `{"private":true,"dependencies":{"next":"16.4.0"}}`,
+				"apps/api/index.js": "",
+			},
+			envs:         map[string]string{env.Buildable: "apps/api"},
+			wantMetadata: wantNextJS,
+		},
+		{
+			name:           "escaping_google_buildable_does_not_read_outside_root",
+			files:          map[string]string{"package.json": `{"dependencies":{"express":"^4.0.0"}}`},
+			outsideNextApp: true,
+			envs:           map[string]string{env.Buildable: "../outside"},
+			wantMetadata:   wantEmpty,
+		},
+		{
+			name:         "escaping_google_buildable_with_root_next_does_not_record",
+			files:        map[string]string{"package.json": `{"dependencies":{"next":"16.4.0"}}`},
+			envs:         map[string]string{env.Buildable: "../outside"},
+			wantMetadata: wantEmpty,
+		},
+		{
+			name:         "invalid_google_buildable_with_root_next_does_not_record",
+			files:        map[string]string{"package.json": `{"dependencies":{"next":"16.4.0"}}`},
+			envs:         map[string]string{env.Buildable: "apps/missing"},
+			wantMetadata: wantEmpty,
+		},
+		{
+			name:           "symlink_escaping_google_buildable_does_not_read_outside_root",
+			files:          map[string]string{"package.json": `{"dependencies":{"express":"^4.0.0"}}`},
+			outsideNextApp: true,
+			escapeSymlink:  true,
+			envs:           map[string]string{env.Buildable: "apps/escape"},
+			wantMetadata:   wantEmpty,
+		},
+		{
+			name:         "non_nextjs_app",
+			files:        map[string]string{"package.json": `{"dependencies":{"express":"^4.0.0"}}`},
+			wantMetadata: wantEmpty,
+		},
+		{
+			name:         "nil_context_checks_root_package_json",
+			files:        map[string]string{"package.json": `{"dependencies":{"next":"16.4.0"}}`},
+			nilCtx:       true,
+			wantMetadata: wantNextJS,
+		},
+		{
+			name:         "fah_target_platform_does_not_set_framework_name",
+			files:        map[string]string{"package.json": `{"dependencies":{"next":"16.4.0"}}`},
+			envs:         map[string]string{env.XGoogleTargetPlatform: env.TargetPlatformFAH},
+			wantMetadata: wantEmpty,
+		},
+		{
+			name:         "preserves_existing_framework_version",
+			files:        map[string]string{"package.json": `{"dependencies":{"next":"16.4.0"}}`},
+			seedMetadata: map[buildermetadata.MetadataID]buildermetadata.MetadataValue{buildermetadata.FrameworkVersion: "16.4.3"},
+			wantMetadata: map[buildermetadata.MetadataID]buildermetadata.MetadataValue{
+				buildermetadata.FrameworkName:    "nextjs",
+				buildermetadata.FrameworkVersion: "16.4.3",
+			},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			buildermetadata.Reset()
+			t.Cleanup(buildermetadata.Reset)
+
+			files := map[string]string{}
+			for rel, content := range tc.files {
+				files[filepath.Join("app", rel)] = content
+			}
+			if tc.outsideNextApp {
+				files["outside/package.json"] = `{"dependencies":{"next":"16.4.0"}}`
+			}
+			parentDir := writeTempAppFiles(t, files)
+			appRoot := filepath.Join(parentDir, "app")
+			if tc.escapeSymlink {
+				linkDir := filepath.Join(appRoot, "apps")
+				if err := os.MkdirAll(linkDir, 0755); err != nil {
+					t.Fatalf("%s: os.MkdirAll(%q) failed: %v", tc.name, linkDir, err)
+				}
+				if err := os.Symlink(filepath.Join(parentDir, "outside"), filepath.Join(linkDir, "escape")); err != nil {
+					t.Fatalf("%s: os.Symlink() failed: %v", tc.name, err)
+				}
+			}
+
+			for k, v := range tc.envs {
+				t.Setenv(k, v)
+			}
+			for id, val := range tc.seedMetadata {
+				buildermetadata.GlobalBuilderMetadata().SetValue(id, val)
+			}
+
+			rootPJS, err := ReadPackageJSONIfExists(appRoot)
+			if err != nil {
+				t.Fatalf("%s: ReadPackageJSONIfExists(%q) failed: %v", tc.name, appRoot, err)
+			}
+			var ctx *gcp.Context
+			if !tc.nilCtx {
+				ctx = gcp.NewContext(gcp.WithApplicationRoot(appRoot))
+			}
+			RecordNextJSFrameworkMetadata(ctx, rootPJS)
+
+			got := map[buildermetadata.MetadataID]buildermetadata.MetadataValue{}
+			buildermetadata.GlobalBuilderMetadata().ForEachValue(func(id buildermetadata.MetadataID, v buildermetadata.MetadataValue) {
+				got[id] = v
+			})
+			if diff := cmp.Diff(tc.wantMetadata, got); diff != "" {
+				t.Errorf("%s: RecordNextJSFrameworkMetadata() metadata diff (-want +got):\n%s", tc.name, diff)
 			}
 		})
 	}
