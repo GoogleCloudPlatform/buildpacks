@@ -13,7 +13,7 @@ gae_runtimes = {
     "nodejs20": "20.20.2",
     "nodejs22": "22.24.0",
     "nodejs24": "24.23.0",
-    "nodejs26": "26.14.0",
+    "nodejs26": "26.15.1",
 }
 
 gcf_runtimes = {
@@ -26,7 +26,7 @@ gcf_runtimes = {
     "nodejs20": "20.20.2",
     "nodejs22": "22.24.0",
     "nodejs24": "24.23.0",
-    "nodejs26": "26.14.0",
+    "nodejs26": "26.15.1",
 }
 
 flex_runtimes = {
@@ -34,7 +34,7 @@ flex_runtimes = {
     "nodejs20": "20.20.2",
     "nodejs22": "22.24.0",
     "nodejs24": "24.23.0",
-    "nodejs26": "26.14.0",
+    "nodejs26": "26.15.1",
 }
 
 version_to_stack = {
