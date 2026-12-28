@@ -12,7 +12,7 @@ gae_runtimes = {
     "nodejs18": "18.20.8",
     "nodejs20": "20.20.2",
     "nodejs22": "22.24.0",
-    "nodejs24": "24.23.0",
+    "nodejs24": "24.24.0",
     "nodejs26": "26.15.1",
 }
 
@@ -25,7 +25,7 @@ gcf_runtimes = {
     "nodejs18": "18.20.8",
     "nodejs20": "20.20.2",
     "nodejs22": "22.24.0",
-    "nodejs24": "24.23.0",
+    "nodejs24": "24.24.0",
     "nodejs26": "26.15.1",
 }
 
@@ -33,7 +33,7 @@ flex_runtimes = {
     "nodejs18": "18.20.8",
     "nodejs20": "20.20.2",
     "nodejs22": "22.24.0",
-    "nodejs24": "24.23.0",
+    "nodejs24": "24.24.0",
     "nodejs26": "26.15.1",
 }
 

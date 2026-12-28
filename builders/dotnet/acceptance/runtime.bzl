@@ -10,14 +10,14 @@ gcf_runtimes = {
     "dotnet": "",
     "dotnet3": "3.1.426",
     "dotnet6": "6.0.428",
-    "dotnet8": "8.0.415",
-    "dotnet10": "10.0.100",
+    "dotnet8": "8.0.428",
+    "dotnet10": "10.0.404",
 }
 
 flex_runtimes = {
     "dotnet6": "6.0.428",
-    "dotnet8": "8.0.415",
-    "dotnet10": "10.0.100",
+    "dotnet8": "8.0.428",
+    "dotnet10": "10.0.404",
 }
 
 version_to_stack = {
