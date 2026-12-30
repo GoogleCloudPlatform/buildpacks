@@ -38,18 +38,10 @@ func DetectFn(ctx *gcp.Context) (gcp.DetectResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	if pubspecExists {
-		return gcp.OptInFileFound("pubspec.yaml"), nil
+	if !pubspecExists {
+		return gcp.OptOutFileNotFound("pubspec.yaml"), nil
 	}
-	dartFiles, err := ctx.Glob("*.dart")
-	if err != nil {
-		return nil, fmt.Errorf("finding .dart files: %w", err)
-	}
-	if len(dartFiles) > 0 {
-		return gcp.OptIn("found .dart files"), nil
-	}
-
-	return gcp.OptOut("neither pubspec.yaml nor any .dart files found"), nil
+	return gcp.OptInFileFound("pubspec.yaml"), nil
 }
 
 // BuildFn is the exported build function.

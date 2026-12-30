@@ -33,11 +33,26 @@ func TestDetect(t *testing.T) {
 		want  int
 	}{
 		{
-			name: ".dart files",
+			name: "with pubspec and .dart files",
+			files: map[string]string{
+				"pubspec.yaml": "",
+				"main.dart":    "",
+			},
+			want: 0,
+		},
+		{
+			name: ".dart files without pubspec",
 			files: map[string]string{
 				"main.dart": "",
 			},
-			want: 0,
+			want: 100,
+		},
+		{
+			name: "pubspec without .dart files",
+			files: map[string]string{
+				"pubspec.yaml": "",
+			},
+			want: 100,
 		},
 		{
 			name:  "no files",
@@ -172,6 +187,52 @@ func TestDefaultBuildable(t *testing.T) {
 	}
 }
 
+func TestLinkServer(t *testing.T) {
+	testCases := []struct {
+		name      string
+		buildable string
+		existing  bool
+		want      string
+	}{
+		{
+			name:      "default server entrypoint",
+			buildable: "bin/server.dart",
+			want:      "app/bundle/bin/server",
+		},
+		{
+			name:      "nested entrypoint",
+			buildable: "tool/sub/my_app.dart",
+			want:      "app/bundle/bin/my_app",
+		},
+		{
+			name:      "replaces existing link",
+			buildable: "bin/main.dart",
+			existing:  true,
+			want:      "app/bundle/bin/main",
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			outBin := filepath.Join(t.TempDir(), "server")
+			if tc.existing {
+				if err := os.Symlink("stale", outBin); err != nil {
+					t.Fatalf("creating stale link: %v", err)
+				}
+			}
+			if err := linkServer(outBin, tc.buildable); err != nil {
+				t.Fatalf("linkServer(%q, %q) got error: %v", outBin, tc.buildable, err)
+			}
+			got, err := os.Readlink(outBin)
+			if err != nil {
+				t.Fatalf("Readlink(%q) got error: %v", outBin, err)
+			}
+			if got != tc.want {
+				t.Errorf("linkServer(%q, %q) links to %q, want %q", outBin, tc.buildable, got, tc.want)
+			}
+		})
+	}
+}
+
 // TestBuild must hold every buildpacktest.RunBuild case: the harness re-runs
 // the child process as -test.run=TestBuild/^<name>$.
 func TestBuild(t *testing.T) {
@@ -207,7 +268,7 @@ buildpack:
   server: exe
   static: app
 `),
-			wantCommands:      []string{"flutter build web"},
+			wantCommands:      []string{`dart build cli --target=bin/server.dart --output=(\S*/)?bin/app"`, "flutter build web"},
 			doNotWantCommands: []string{"flutter build web --"},
 		},
 		{
@@ -218,7 +279,7 @@ buildpack:
   static: app
   web_build_flags: --wasm   --base-href=/app/
 `),
-			wantCommands: []string{"flutter build web --wasm --base-href=/app/"},
+			wantCommands: []string{`dart build cli --target=bin/server.dart --output=(\S*/)?bin/app"`, "flutter build web --wasm --base-href=/app/"},
 		},
 		{
 			name: "web_build_flags ignored without flutter",
@@ -247,7 +308,7 @@ buildpack:
     wasm: true
 `),
 			wantErr:            true,
-			doNotWantCommands:  []string{"dart compile exe", "flutter build web"},
+			doNotWantCommands:  []string{"dart build cli", "flutter build web"},
 			wantOutputContains: "must be a string or a list of strings",
 		},
 		{
@@ -256,7 +317,7 @@ buildpack:
 				"pubspec.yaml":    "name: my_app\n",
 				"bin/my_app.dart": "void main() {}\n",
 			},
-			wantCommands: []string{"dart compile exe bin/my_app.dart"},
+			wantCommands: []string{`dart build cli --target=bin/my_app.dart --output=(\S*/)?bin/app"`},
 		},
 		{
 			name: "GOOGLE_BUILDABLE overrides fallback",
@@ -265,7 +326,7 @@ buildpack:
 				"bin/my_app.dart": "void main() {}\n",
 			},
 			envs:         []string{"GOOGLE_BUILDABLE=bin/custom.dart"},
-			wantCommands: []string{"dart compile exe bin/custom.dart"},
+			wantCommands: []string{`dart build cli --target=bin/custom.dart --output=(\S*/)?bin/app"`},
 		},
 		{
 			name: "empty GOOGLE_BUILDABLE falls back",
@@ -274,7 +335,7 @@ buildpack:
 				"bin/my_app.dart": "void main() {}\n",
 			},
 			envs:         []string{"GOOGLE_BUILDABLE="},
-			wantCommands: []string{"dart compile exe bin/my_app.dart"},
+			wantCommands: []string{`dart build cli --target=bin/my_app.dart --output=(\S*/)?bin/app"`},
 		},
 		{
 			name: "ambiguous entrypoint fails before compiling",
@@ -284,7 +345,7 @@ buildpack:
 				"bin/b.dart":   "void main() {}\n",
 			},
 			wantErr:           true,
-			doNotWantCommands: []string{"dart compile exe"},
+			doNotWantCommands: []string{"dart build cli"},
 		},
 		{
 			name: "build_runner failure stops the build",
@@ -294,7 +355,7 @@ buildpack:
 			},
 			mocks:             []*mockprocess.Mock{mockprocess.New(`^dart run build_runner`, mockprocess.WithExitCode(1))},
 			wantErr:           true,
-			doNotWantCommands: []string{"dart compile exe"},
+			doNotWantCommands: []string{"dart build cli"},
 		},
 	}
 	for _, tc := range testCases {

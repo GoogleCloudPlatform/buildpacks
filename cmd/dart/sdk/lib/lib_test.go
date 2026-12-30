@@ -40,7 +40,7 @@ func TestDetect(t *testing.T) {
 			files: map[string]string{
 				"foo.dart": "",
 			},
-			want: 0,
+			want: 100,
 		},
 		{
 			name: "without dart files",

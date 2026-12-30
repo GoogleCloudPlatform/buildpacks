@@ -13,7 +13,7 @@
 // limitations under the License.
 
 // Implements dart/compile buildpack.
-// The compile buildpack runs dart compile to produce a self-contained executable.
+// The compile buildpack runs `dart build cli` to produce a bundled executable.
 package lib
 
 import (
@@ -29,6 +29,13 @@ import (
 
 // DetectFn is the exported detect function.
 func DetectFn(ctx *gcp.Context) (gcp.DetectResult, error) {
+	pubspecExists, err := ctx.FileExists("pubspec.yaml")
+	if err != nil {
+		return nil, err
+	}
+	if !pubspecExists {
+		return gcp.OptOutFileNotFound("pubspec.yaml"), nil
+	}
 	atLeastOne, err := ctx.HasAtLeastOne("*.dart")
 	if err != nil {
 		return nil, fmt.Errorf("finding *.dart files: %w", err)
@@ -36,7 +43,7 @@ func DetectFn(ctx *gcp.Context) (gcp.DetectResult, error) {
 	if !atLeastOne {
 		return gcp.OptOut("no .dart files found"), nil
 	}
-	return gcp.OptIn("found .dart files"), nil
+	return gcp.OptIn("found pubspec.yaml and .dart files"), nil
 }
 
 func maybeRunBuildRunner(ctx *gcp.Context, dir string) error {
@@ -83,6 +90,22 @@ func defaultBuildable(dir string) (string, error) {
 	default:
 		return "", gcp.UserErrorf("could not choose a Dart entrypoint: %s contains %s but no server.dart or main.dart; set %s to the file to compile", binDir, strings.Join(candidates, ", "), env.Buildable)
 	}
+}
+
+// linkServer points outBin at the executable `dart build cli` produced under
+// app/bundle/ for buildable. On recent SDKs the bundle executable finds its AOT
+// snapshot (app/bundle/lib/libdartaot<name>.so) by its own name, so it can't be
+// renamed; a relative symlink keeps the existing `server` path for the web
+// process and postbuild scripts.
+func linkServer(outBin, buildable string) error {
+	name := strings.TrimSuffix(filepath.Base(buildable), ".dart")
+	if err := os.Remove(outBin); err != nil && !os.IsNotExist(err) {
+		return gcp.InternalErrorf("removing %s: %v", outBin, err)
+	}
+	if err := os.Symlink(filepath.Join("app", "bundle", "bin", name), outBin); err != nil {
+		return gcp.InternalErrorf("linking %s: %v", outBin, err)
+	}
+	return nil
 }
 
 // BuildFn is the exported build function.
@@ -144,9 +167,16 @@ func BuildFn(ctx *gcp.Context) error {
 		}
 	}
 
-	// Build the application.
-	bld := []string{"dart", "compile", "exe", buildable, "-o", outBin}
+	// Build the application. `dart build cli` runs build hooks and writes
+	// bundle/bin/<name> plus bundle/lib/*.so (the AOT snapshot on recent SDKs,
+	// and any native assets). Writing into a subdirectory avoids deleting and
+	// recreating the CNB layer root.
+	outDir := filepath.Join(bl.Path, "app")
+	bld := []string{"dart", "build", "cli", "--target=" + buildable, "--output=" + outDir}
 	if _, err := ctx.Exec(bld, gcp.WithUserAttribution, gcp.WithWorkDir(server)); err != nil {
+		return err
+	}
+	if err := linkServer(outBin, buildable); err != nil {
 		return err
 	}
 	ctx.AddWebProcess([]string{"/bin/bash", "-c", outBin})
