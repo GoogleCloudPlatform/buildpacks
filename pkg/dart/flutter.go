@@ -16,11 +16,13 @@ package dart
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"io/ioutil"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/GoogleCloudPlatform/buildpacks/pkg/buildererror"
@@ -61,6 +63,30 @@ type Buildpack struct {
 	Static    *string `yaml:"static"`
 	Prebuild  *string `yaml:"prebuild"`
 	Postbuild *string `yaml:"postbuild"`
+	// WebBuildFlags are appended to `flutter build web`, for example `--wasm`.
+	// Flags must not change the output directory (`--output`/`-o`); the
+	// server is expected to serve <static>/build/web.
+	WebBuildFlags BuildFlags `yaml:"web_build_flags"`
+}
+
+// BuildFlags is a list of command-line flags. In YAML it may be a list, which
+// keeps each item as one argument, or a string, which is split on whitespace
+// (so quoted values containing spaces must use the list form).
+type BuildFlags []string
+
+// UnmarshalYAML implements yaml.Unmarshaler.
+func (f *BuildFlags) UnmarshalYAML(unmarshal func(any) error) error {
+	var list []string
+	if err := unmarshal(&list); err == nil {
+		*f = list
+		return nil
+	}
+	var s string
+	if err := unmarshal(&s); err != nil {
+		return fmt.Errorf("must be a string or a list of strings: %w", err)
+	}
+	*f = strings.Fields(s)
+	return nil
 }
 
 // Pubspec represents a small view of a pubspec.yaml.

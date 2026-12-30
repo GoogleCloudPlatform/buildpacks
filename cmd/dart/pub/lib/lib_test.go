@@ -15,6 +15,7 @@
 package lib
 
 import (
+	"strings"
 	"testing"
 
 	buildpacktest "github.com/GoogleCloudPlatform/buildpacks/internal/buildpacktest"
@@ -59,6 +60,55 @@ dependencies:
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			buildpacktest.TestDetect(t, DetectFn, tc.name, tc.files, []string{}, tc.want)
+		})
+	}
+}
+
+func TestBuild(t *testing.T) {
+	testCases := []struct {
+		name               string
+		files              map[string]string
+		wantErr            bool
+		doNotWantCommands  []string
+		wantOutputContains string
+	}{
+		{
+			name: "malformed web_build_flags fails build",
+			files: map[string]string{
+				"pubspec.yaml": `
+name: example_flutter_app
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+buildpack:
+  web_build_flags:
+    wasm: true
+`,
+			},
+			wantErr:            true,
+			doNotWantCommands:  []string{"dart pub get", "flutter pub get"},
+			wantOutputContains: "must be a string or a list of strings",
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			result, err := buildpacktest.RunBuild(t, BuildFn,
+				buildpacktest.WithTestName(tc.name),
+				buildpacktest.WithFiles(tc.files),
+			)
+			if tc.wantErr != (err != nil) {
+				t.Fatalf("RunBuild() error = %v, want error? %t, logs: %s", err, tc.wantErr, result.Output)
+			}
+			for _, cmd := range tc.doNotWantCommands {
+				if result.CommandExecuted(cmd) {
+					t.Errorf("expected command %q not to be executed, but it was, build output: %s", cmd, result.Output)
+				}
+			}
+			if tc.wantOutputContains != "" && !strings.Contains(result.Output, tc.wantOutputContains) {
+				t.Errorf("build output %q, want it to contain %q", result.Output, tc.wantOutputContains)
+			}
 		})
 	}
 }

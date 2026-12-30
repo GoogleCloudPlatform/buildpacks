@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/GoogleCloudPlatform/buildpacks/internal/testserver"
@@ -277,8 +278,105 @@ buildpack:
 			},
 		},
 		{
+			name: "web_build_flags as string",
+			pubspec: `
+name: example_json_function
+
+dependencies:
+  flutter:
+    sdk: flutter
+buildpack:
+  web_build_flags: --wasm   --base-href=/app/
+`,
+			want: &Buildpack{
+				Server:        ptr("server"),
+				Static:        ptr("static"),
+				WebBuildFlags: BuildFlags{"--wasm", "--base-href=/app/"},
+			},
+		},
+		{
+			name: "web_build_flags as flow list",
+			pubspec: `
+name: example_json_function
+
+dependencies:
+  flutter:
+    sdk: flutter
+buildpack:
+  web_build_flags: [--wasm, --base-href=/app/]
+`,
+			want: &Buildpack{
+				Server:        ptr("server"),
+				Static:        ptr("static"),
+				WebBuildFlags: BuildFlags{"--wasm", "--base-href=/app/"},
+			},
+		},
+		{
+			name: "web_build_flags as block list keeps spaces",
+			pubspec: `
+name: example_json_function
+
+dependencies:
+  flutter:
+    sdk: flutter
+buildpack:
+  web_build_flags:
+    - --wasm
+    - --dart-define=MSG=hello world
+`,
+			want: &Buildpack{
+				Server:        ptr("server"),
+				Static:        ptr("static"),
+				WebBuildFlags: BuildFlags{"--wasm", "--dart-define=MSG=hello world"},
+			},
+		},
+		{
+			name: "web_build_flags empty string",
+			pubspec: `
+name: example_json_function
+
+dependencies:
+  flutter:
+    sdk: flutter
+buildpack:
+  web_build_flags: ""
+`,
+			want: &Buildpack{
+				Server:        ptr("server"),
+				Static:        ptr("static"),
+				WebBuildFlags: BuildFlags{},
+			},
+		},
+		{
+			name: "web_build_flags null",
+			pubspec: `
+name: example_json_function
+
+dependencies:
+  flutter:
+    sdk: flutter
+buildpack:
+  web_build_flags:
+`,
+			want: &Buildpack{
+				Server:        ptr("server"),
+				Static:        ptr("static"),
+				WebBuildFlags: nil,
+			},
+		},
+		{
 			name:    "invalid yaml",
 			pubspec: "\t",
+			wantErr: true,
+		},
+		{
+			name: "web_build_flags as map is an error",
+			pubspec: `
+name: example_json_function
+buildpack:
+  web_build_flags:
+    wasm: true
+`,
 			wantErr: true,
 		},
 	}
@@ -304,6 +402,9 @@ buildpack:
 			}
 			if got.Buildpack != nil && *got.Buildpack.Static != *tc.want.Static {
 				t.Errorf("GetPubspec(%q) = %q, want static %q", dir, *got.Buildpack.Static, *tc.want.Static)
+			}
+			if got.Buildpack != nil && !slices.Equal(got.Buildpack.WebBuildFlags, tc.want.WebBuildFlags) {
+				t.Errorf("GetPubspec(%q) = %q, want web_build_flags %q", dir, got.Buildpack.WebBuildFlags, tc.want.WebBuildFlags)
 			}
 		})
 	}

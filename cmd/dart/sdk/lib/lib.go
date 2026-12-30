@@ -57,7 +57,10 @@ func DetectFn(ctx *gcp.Context) (gcp.DetectResult, error) {
 // BuildFn is the exported build function.
 func BuildFn(ctx *gcp.Context) error {
 	flutter, err := dart.IsFlutter(ctx.ApplicationRoot())
-	if err == nil && flutter {
+	if err != nil {
+		return err
+	}
+	if flutter {
 		return buildFlutterFn(ctx)
 	}
 	return buildDartFn(ctx)

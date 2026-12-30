@@ -54,7 +54,10 @@ func BuildFn(ctx *gcp.Context) error {
 
 	// Must use `flutter` for pub get if the project has a Flutter dependency.
 	flutter, err := dart.IsFlutter(ctx.ApplicationRoot())
-	if err == nil && flutter {
+	if err != nil {
+		return err
+	}
+	if flutter {
 		if _, err := ctx.Exec([]string{"flutter", "pub", "get"}, gcp.WithUserAttribution); err != nil {
 			return err
 		}

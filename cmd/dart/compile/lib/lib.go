@@ -54,13 +54,19 @@ func maybeRunBuildRunner(ctx *gcp.Context, dir string) error {
 
 // BuildFn is the exported build function.
 func BuildFn(ctx *gcp.Context) error {
-	flutter, _ := dart.IsFlutter(ctx.ApplicationRoot())
+	flutter, err := dart.IsFlutter(ctx.ApplicationRoot())
+	if err != nil {
+		return err
+	}
 
 	static := ""
 	server := ""
 
 	rootPubspec, err := dart.GetPubspec(ctx.ApplicationRoot())
-	hasBuildpack := err == nil && rootPubspec.Buildpack != nil
+	if err != nil {
+		return err
+	}
+	hasBuildpack := rootPubspec.Buildpack != nil
 	if hasBuildpack {
 		if rootPubspec.Buildpack.Prebuild != nil {
 			if _, err := ctx.Exec([]string{"sh", "-c", *rootPubspec.Buildpack.Prebuild}, gcp.WithUserAttribution, gcp.WithWorkDir(ctx.ApplicationRoot())); err != nil {
@@ -102,9 +108,12 @@ func BuildFn(ctx *gcp.Context) error {
 	// Build the webapp
 	if flutter && hasBuildpack {
 		bld = []string{"flutter", "build", "web"} // output: /workspace/<static>/build/web
+		bld = append(bld, rootPubspec.Buildpack.WebBuildFlags...)
 		if _, err := ctx.Exec(bld, gcp.WithUserAttribution, gcp.WithWorkDir(static)); err != nil {
 			return err
 		}
+	} else if hasBuildpack && len(rootPubspec.Buildpack.WebBuildFlags) > 0 {
+		ctx.Warnf("Ignoring buildpack.web_build_flags: the root pubspec.yaml does not depend on Flutter, so no web app is built.")
 	}
 
 	if hasBuildpack {
