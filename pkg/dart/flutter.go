@@ -29,6 +29,7 @@ import (
 	"github.com/GoogleCloudPlatform/buildpacks/pkg/env"
 	gcp "github.com/GoogleCloudPlatform/buildpacks/pkg/gcpbuildpack"
 	"github.com/hashicorp/go-retryablehttp"
+	"github.com/Masterminds/semver"
 	"gopkg.in/yaml.v2"
 )
 
@@ -120,12 +121,40 @@ func findSpecificRelease(version string, info flutterReleaseInfo) (releaseDetail
 	return releaseDetail{}, false
 }
 
+// flutterPinFix is appended to user errors about a Flutter
+// GOOGLE_RUNTIME_VERSION pin. For Flutter apps the pin is a Flutter version,
+// and Flutter 3.38.0 is the first stable release bundling Dart 3.10.
+var flutterPinFix = fmt.Sprintf("set %s to Flutter 3.38.0 or newer, or unset it to use the latest stable release", env.RuntimeVersion)
+
+// checkFlutterDartSDKVersion returns a user error if the pinned Flutter
+// release bundles a Dart SDK older than minDartSDKVersion. Releases without a
+// dart_sdk_version (Flutter 2.9 and older) are treated as too old. The value
+// is not always plain semver: some releases use values such as
+// "3.10.0 (build 3.10.0-290.4.beta)", so only the first field is parsed.
+func checkFlutterDartSDKVersion(detail releaseDetail) error {
+	fields := strings.Fields(detail.DartSdkVersion)
+	if len(fields) == 0 {
+		return gcp.UserErrorf("%s=%s pins Flutter %s, which predates the minimum supported Dart SDK %s; %s", env.RuntimeVersion, detail.Version, detail.Version, minDartSDKVersion, flutterPinFix)
+	}
+	v, err := semver.NewVersion(fields[0])
+	if err != nil {
+		return gcp.InternalErrorf("parsing dart_sdk_version %q for Flutter %s from the release manifest: %v", detail.DartSdkVersion, detail.Version, err)
+	}
+	if dartSDKTooOld(v) {
+		return gcp.UserErrorf("%s=%s pins Flutter %s, which bundles Dart SDK %s, older than the minimum supported Dart SDK %s; %s", env.RuntimeVersion, detail.Version, detail.Version, fields[0], minDartSDKVersion, flutterPinFix)
+	}
+	return nil
+}
+
 // DetectFlutterSDKArchive detects which SDK version should be installed from the environment or fetches
 // the latest stable available version. Returns version, url
 func DetectFlutterSDKArchive() (string, string, error) {
 	if envVersion := os.Getenv(env.RuntimeVersion); envVersion != "" {
 		detail, err := fetchSpecificSdkArchive(envVersion)
 		if err != nil {
+			return "", "", err
+		}
+		if err := checkFlutterDartSDKVersion(detail); err != nil {
 			return "", "", err
 		}
 		return detail.Version, detail.Archive, nil

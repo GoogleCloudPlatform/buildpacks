@@ -22,7 +22,70 @@ import (
 	"testing"
 
 	"github.com/GoogleCloudPlatform/buildpacks/internal/testserver"
+	"github.com/GoogleCloudPlatform/buildpacks/pkg/buildererror"
 )
+
+// flutter338Manifest mirrors real releases_linux.json entries, whose
+// dart_sdk_version is sometimes "X (build Y)" rather than plain semver.
+const flutter338Manifest = `{
+  "base_url": "https://storage.googleapis.com/flutter_infra_release/releases",
+  "current_release": {
+    "beta": "2222222222222222222222222222222222222222",
+    "stable": "3333333333333333333333333333333333333333"
+  },
+  "releases": [
+    {
+      "hash": "3333333333333333333333333333333333333333",
+      "channel": "stable",
+      "version": "3.38.1",
+      "dart_sdk_version": "3.10.0",
+      "dart_sdk_arch": "x64",
+      "release_date": "2025-11-14T00:00:00.000000Z",
+      "archive": "stable/linux/flutter_linux_3.38.1-stable.tar.xz",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "hash": "1111111111111111111111111111111111111111",
+      "channel": "stable",
+      "version": "3.38.0",
+      "dart_sdk_version": "3.10.0 (build 3.10.0-290.4.beta)",
+      "dart_sdk_arch": "x64",
+      "release_date": "2025-11-12T00:00:00.000000Z",
+      "archive": "stable/linux/flutter_linux_3.38.0-stable.tar.xz",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "hash": "2222222222222222222222222222222222222222",
+      "channel": "beta",
+      "version": "3.38.0-0.2.pre",
+      "dart_sdk_version": "3.10.0 (build 3.10.0-290.1.beta)",
+      "dart_sdk_arch": "x64",
+      "release_date": "2025-10-29T00:00:00.000000Z",
+      "archive": "beta/linux/flutter_linux_3.38.0-0.2.pre-beta.tar.xz",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "hash": "4444444444444444444444444444444444444444",
+      "channel": "stable",
+      "version": "9.9.9",
+      "dart_sdk_version": "",
+      "dart_sdk_arch": "x64",
+      "release_date": "2025-11-14T00:00:00.000000Z",
+      "archive": "stable/linux/flutter_linux_9.9.9-stable.tar.xz",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "hash": "5555555555555555555555555555555555555555",
+      "channel": "stable",
+      "version": "9.9.8",
+      "dart_sdk_version": "not-a-version",
+      "dart_sdk_arch": "x64",
+      "release_date": "2025-11-14T00:00:00.000000Z",
+      "archive": "stable/linux/flutter_linux_9.9.8-stable.tar.xz",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    }
+  ]
+}`
 
 func TestResolveFlutterPackageVersion(t *testing.T) {
 	testCases := []struct {
@@ -33,10 +96,16 @@ func TestResolveFlutterPackageVersion(t *testing.T) {
 		want       string
 		archive    string
 		wantError  bool
+		// wantErrStatus and wantErrContains, when set, check the returned
+		// buildererror's status and message.
+		wantErrStatus   buildererror.Status
+		wantErrContains []string
 	}{
 		{
-			name: "from env",
-			env:  "3.32.0-0.5.pre",
+			name:            "from env with unsupported Dart",
+			env:             "3.32.0-0.5.pre",
+			wantErrStatus:   buildererror.StatusUnknown,
+			wantErrContains: []string{"GOOGLE_RUNTIME_VERSION=3.32.0-0.5.pre", "Dart SDK 3.8.0", "Flutter 3.38.0 or newer"},
 			response: `{
   "base_url": "https://storage.googleapis.com/flutter_infra_release/releases",
   "current_release": {
@@ -77,8 +146,44 @@ func TestResolveFlutterPackageVersion(t *testing.T) {
     }	
   ]
 }`,
-			want:    "3.32.0-0.5.pre",
-			archive: "beta/linux/flutter_linux_3.32.0-0.5.pre-beta.tar.xz",
+			wantError: true,
+		},
+		{
+			name:     "from env plain manifest Dart version",
+			env:      "3.38.1",
+			response: flutter338Manifest,
+			want:     "3.38.1",
+			archive:  "stable/linux/flutter_linux_3.38.1-stable.tar.xz",
+		},
+		{
+			name:     "from env manifest Dart version with build suffix",
+			env:      "3.38.0",
+			response: flutter338Manifest,
+			want:     "3.38.0",
+			archive:  "stable/linux/flutter_linux_3.38.0-stable.tar.xz",
+		},
+		{
+			name:     "from env beta with build suffix",
+			env:      "3.38.0-0.2.pre",
+			response: flutter338Manifest,
+			want:     "3.38.0-0.2.pre",
+			archive:  "beta/linux/flutter_linux_3.38.0-0.2.pre-beta.tar.xz",
+		},
+		{
+			name:            "from env release without Dart version is too old",
+			env:             "9.9.9",
+			response:        flutter338Manifest,
+			wantError:       true,
+			wantErrStatus:   buildererror.StatusUnknown,
+			wantErrContains: []string{"GOOGLE_RUNTIME_VERSION=9.9.9", "Flutter 3.38.0 or newer"},
+		},
+		{
+			name:            "from env manifest unparseable Dart version",
+			env:             "9.9.8",
+			response:        flutter338Manifest,
+			wantError:       true,
+			wantErrStatus:   buildererror.StatusInternal,
+			wantErrContains: []string{"not-a-version"},
 		},
 		{
 			name: "fetched version",
@@ -149,6 +254,9 @@ func TestResolveFlutterPackageVersion(t *testing.T) {
 			got, archive, err := DetectFlutterSDKArchive()
 			if tc.wantError == (err == nil) {
 				t.Errorf(`DetectSDKArchive() got error: %v, want error?: %v`, err, tc.wantError)
+			}
+			if len(tc.wantErrContains) > 0 {
+				assertBuilderError(t, err, tc.wantErrStatus, tc.wantErrContains)
 			}
 			if got != tc.want {
 				t.Errorf(`DetectSDKArchive() = %q, want version %q`, got, tc.want)

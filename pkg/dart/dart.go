@@ -17,6 +17,7 @@ package dart
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"io/ioutil"
 	"net/http"
@@ -27,10 +28,37 @@ import (
 	"github.com/GoogleCloudPlatform/buildpacks/pkg/env"
 	gcp "github.com/GoogleCloudPlatform/buildpacks/pkg/gcpbuildpack"
 	"github.com/hashicorp/go-retryablehttp"
+	"github.com/Masterminds/semver"
 	"gopkg.in/yaml.v2"
 )
 
 var versionURL = "https://storage.googleapis.com/dart-archive/channels/stable/release/latest/VERSION"
+
+// minDartSDKVersion is the oldest Dart SDK the buildpack supports. Dart 3.10
+// made build hooks (native assets) stable and ships `dart build cli`.
+var minDartSDKVersion = semver.MustParse("3.10.0")
+
+// dartSDKTooOld reports whether v is older than minDartSDKVersion, comparing
+// only major and minor versions.
+func dartSDKTooOld(v *semver.Version) bool {
+	return v.Major() < minDartSDKVersion.Major() || (v.Major() == minDartSDKVersion.Major() && v.Minor() < minDartSDKVersion.Minor())
+}
+
+// pinFix is appended to user errors about a GOOGLE_RUNTIME_VERSION pin.
+var pinFix = fmt.Sprintf("set %s to %s or newer, or unset it to use the latest stable release", env.RuntimeVersion, minDartSDKVersion)
+
+// checkPinnedDartSDKVersion returns a user error if version, taken from
+// GOOGLE_RUNTIME_VERSION, can't be parsed or is older than minDartSDKVersion.
+func checkPinnedDartSDKVersion(version string) error {
+	v, err := semver.NewVersion(version)
+	if err != nil {
+		return gcp.UserErrorf("%s=%q is not a valid Dart SDK version: %v; %s", env.RuntimeVersion, version, err, pinFix)
+	}
+	if dartSDKTooOld(v) {
+		return gcp.UserErrorf("%s=%s pins Dart SDK %s, which is older than the minimum supported version %s; %s", env.RuntimeVersion, version, version, minDartSDKVersion, pinFix)
+	}
+	return nil
+}
 
 // releaseInfo contains information about a Dart SDK release.
 type releaseInfo struct {
@@ -49,6 +77,9 @@ type pubspec struct {
 // the latest stable available version.
 func DetectSDKVersion() (string, error) {
 	if envVersion := os.Getenv(env.RuntimeVersion); envVersion != "" {
+		if err := checkPinnedDartSDKVersion(envVersion); err != nil {
+			return "", err
+		}
 		return envVersion, nil
 	}
 	return fetchLatestSdkVersion()

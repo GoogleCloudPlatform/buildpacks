@@ -25,10 +25,8 @@ import (
 )
 
 const (
-	dartLayer             = "dart"
-	defaultVersion        = "2.16.0"
-	flutterLayer          = "flutter"
-	defaultFlutterVersion = "3.29.3"
+	dartLayer    = "dart"
+	flutterLayer = "flutter"
 )
 
 // DetectFn is the exported detect function.

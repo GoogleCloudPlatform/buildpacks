@@ -15,12 +15,15 @@
 package dart
 
 import (
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/GoogleCloudPlatform/buildpacks/internal/testserver"
+	"github.com/GoogleCloudPlatform/buildpacks/pkg/buildererror"
 )
 
 func TestResolvePackageVersion(t *testing.T) {
@@ -31,11 +34,31 @@ func TestResolvePackageVersion(t *testing.T) {
 		response   string
 		want       string
 		wantError  bool
+		// wantErrContains, when set, means a user error is expected whose
+		// message contains every listed substring.
+		wantErrContains []string
 	}{
 		{
 			name: "from env",
-			env:  "2.14.0",
-			want: "2.14.0",
+			env:  "3.10.0",
+			want: "3.10.0",
+		},
+		{
+			name: "from env newer major",
+			env:  "4.0.0",
+			want: "4.0.0",
+		},
+		{
+			name:            "from env below minimum",
+			env:             "3.9.4",
+			wantError:       true,
+			wantErrContains: []string{"GOOGLE_RUNTIME_VERSION=3.9.4", "3.10.0"},
+		},
+		{
+			name:            "from env unparseable",
+			env:             "latest",
+			wantError:       true,
+			wantErrContains: []string{"GOOGLE_RUNTIME_VERSION=\"latest\"", "unset it"},
 		},
 		{
 			name: "fetched version",
@@ -70,6 +93,9 @@ func TestResolvePackageVersion(t *testing.T) {
 			got, err := DetectSDKVersion()
 			if tc.wantError == (err == nil) {
 				t.Errorf(`DetectSDKVersion() got error: %v, want error?: %v`, err, tc.wantError)
+			}
+			if len(tc.wantErrContains) > 0 {
+				assertUserError(t, err, tc.wantErrContains)
 			}
 			if got != tc.want {
 				t.Errorf(`DetectSDKVersion() = %q, want %q`, got, tc.want)
@@ -156,5 +182,30 @@ dev_dependencies:
 				t.Errorf("HasBuildRunner(%q) = %t, want %t", dir, got, tc.want)
 			}
 		})
+	}
+}
+
+// assertUserError fails t unless err is a user-attributed buildererror whose
+// message contains every substring in wantContains.
+func assertUserError(t *testing.T, err error, wantContains []string) {
+	t.Helper()
+	assertBuilderError(t, err, buildererror.StatusUnknown, wantContains)
+}
+
+// assertBuilderError fails t unless err is a buildererror with wantStatus whose
+// message contains every substring in wantContains.
+func assertBuilderError(t *testing.T, err error, wantStatus buildererror.Status, wantContains []string) {
+	t.Helper()
+	var be *buildererror.Error
+	if !errors.As(err, &be) {
+		t.Fatalf("got error %v (%T), want *buildererror.Error", err, err)
+	}
+	if be.Status != wantStatus {
+		t.Errorf("got error status %v, want %v (message: %q)", be.Status, wantStatus, be.Message)
+	}
+	for _, sub := range wantContains {
+		if !strings.Contains(be.Message, sub) {
+			t.Errorf("got error message %q, want it to contain %q", be.Message, sub)
+		}
 	}
 }
