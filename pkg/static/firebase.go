@@ -61,6 +61,8 @@ type FirebaseNginxConfigParams struct {
 	IsSPA            bool
 }
 
+// TODO(b/593521853): Allow root /.well-known/ paths in firebaseNginxConfTmpl
+// while continuing to block hidden dotfiles.
 const firebaseNginxConfTmpl = `
 pid /tmp/nginx.pid;
 error_log /dev/stderr notice;

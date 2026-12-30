@@ -14,6 +14,9 @@
 package acceptance
 
 import (
+	"net/http"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/GoogleCloudPlatform/buildpacks/internal/acceptance"
@@ -21,6 +24,26 @@ import (
 
 func init() {
 	acceptance.DefineFlags()
+}
+
+func writeDotfileTestFixtures(setupCtx acceptance.SetupContext) error {
+	files := map[string]string{
+		".well-known/assetlinks.json": `{"well_known":"WELL_KNOWN_PASS"}`,
+		".well-known/.secret":         "SECRET",
+		".well-known-evil/secret":     "SECRET",
+		"sub/.well-known/secret":      "SECRET",
+		".env":                        "SECRET=1",
+	}
+	for relPath, content := range files {
+		fullPath := filepath.Join(setupCtx.SrcDir, relPath)
+		if err := os.MkdirAll(filepath.Dir(fullPath), 0755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(fullPath, []byte(content), 0644); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func TestAcceptanceStatic(t *testing.T) {
@@ -39,6 +62,55 @@ func TestAcceptanceStatic(t *testing.T) {
 			App:     "spa_with_config",
 			Env:     []string{"X_GOOGLE_RELEASE_TRACK=ALPHA"},
 			MustUse: []string{staticServe, nginxUtil},
+		},
+		{
+			Name:      "serves well-known files",
+			App:       "simple",
+			Path:      "/.well-known/assetlinks.json",
+			Env:       []string{"X_GOOGLE_RELEASE_TRACK=ALPHA"},
+			Setup:     writeDotfileTestFixtures,
+			MustMatch: "WELL_KNOWN_PASS",
+			MustUse:   []string{staticServe, nginxUtil},
+		},
+		{
+			Name:                "blocks hidden dotfiles",
+			App:                 "simple",
+			Path:                "/.env",
+			Env:                 []string{"X_GOOGLE_RELEASE_TRACK=ALPHA"},
+			Setup:               writeDotfileTestFixtures,
+			MustMatchStatusCode: http.StatusNotFound,
+			MustMatch:           "404 Not Found",
+			MustUse:             []string{staticServe, nginxUtil},
+		},
+		{
+			Name:                "blocks nested dotfiles under well-known",
+			App:                 "simple",
+			Path:                "/.well-known/.secret",
+			Env:                 []string{"X_GOOGLE_RELEASE_TRACK=ALPHA"},
+			Setup:               writeDotfileTestFixtures,
+			MustMatchStatusCode: http.StatusNotFound,
+			MustMatch:           "404 Not Found",
+			MustUse:             []string{staticServe, nginxUtil},
+		},
+		{
+			Name:                "blocks well-known prefix lookalikes",
+			App:                 "simple",
+			Path:                "/.well-known-evil/secret",
+			Env:                 []string{"X_GOOGLE_RELEASE_TRACK=ALPHA"},
+			Setup:               writeDotfileTestFixtures,
+			MustMatchStatusCode: http.StatusNotFound,
+			MustMatch:           "404 Not Found",
+			MustUse:             []string{staticServe, nginxUtil},
+		},
+		{
+			Name:                "blocks well-known in subdirectories",
+			App:                 "simple",
+			Path:                "/sub/.well-known/secret",
+			Env:                 []string{"X_GOOGLE_RELEASE_TRACK=ALPHA"},
+			Setup:               writeDotfileTestFixtures,
+			MustMatchStatusCode: http.StatusNotFound,
+			MustMatch:           "404 Not Found",
+			MustUse:             []string{staticServe, nginxUtil},
 		},
 	}
 

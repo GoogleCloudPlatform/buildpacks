@@ -166,6 +166,9 @@ func TestWriteNginxConfig(t *testing.T) {
 	if !strings.Contains(got, "server_tokens off;") {
 		t.Errorf("WriteNginxConfig() output = %q; missing server_tokens directive", got)
 	}
+	if !strings.Contains(got, `location ~ (?:^/\.(?!well-known(/|$))|/[\s\S]+/\.) {`) {
+		t.Errorf("WriteNginxConfig() output = %q; missing dotfile block with root /.well-known/ exception", got)
+	}
 	if !strings.Contains(got, "try_files $uri $uri/ $uri.html /index.html =404;") {
 		t.Errorf("WriteNginxConfig() output = %q; missing clean URLs try_files directive", got)
 	}
